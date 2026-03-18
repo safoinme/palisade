@@ -1,0 +1,26 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.7.0",
+  "resource_changes": [
+    {
+      "address": "aws_iam_policy.overly_permissive",
+      "type": "aws_iam_policy",
+      "name": "overly_permissive",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "name": "overly-permissive-policy",
+          "path": "/",
+          "description": "A policy with wildcard actions",
+          "policy": "{\"Version\":\"2012-10-17\",\"Statement\":[{\"Effect\":\"Allow\",\"Action\":\"*\",\"Resource\":\"*\"}]}",
+          "tags": {
+            "team": "platform",
+            "environment": "production"
+          }
+        }
+      }
+    }
+  ]
+}

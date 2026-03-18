@@ -1,0 +1,73 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.7.0",
+  "resource_changes": [
+    {
+      "address": "aws_rds_instance.legacy_db",
+      "type": "aws_rds_instance",
+      "name": "legacy_db",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["delete"],
+        "before": {
+          "identifier": "legacy-application-db",
+          "engine": "mysql",
+          "engine_version": "8.0.33",
+          "instance_class": "db.r5.xlarge",
+          "allocated_storage": 500,
+          "storage_encrypted": true,
+          "multi_az": true,
+          "tags": {
+            "team": "platform",
+            "environment": "production"
+          }
+        },
+        "after": null
+      }
+    },
+    {
+      "address": "aws_db_instance.replica_one",
+      "type": "aws_db_instance",
+      "name": "replica_one",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "identifier": "myapp-replica-1",
+          "engine": "postgres",
+          "engine_version": "15.4",
+          "instance_class": "db.r6g.large",
+          "allocated_storage": 200,
+          "storage_encrypted": true,
+          "tags": {
+            "team": "platform",
+            "environment": "production"
+          }
+        }
+      }
+    },
+    {
+      "address": "aws_db_instance.replica_two",
+      "type": "aws_db_instance",
+      "name": "replica_two",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "identifier": "myapp-replica-2",
+          "engine": "postgres",
+          "engine_version": "15.4",
+          "instance_class": "db.r6g.large",
+          "allocated_storage": 200,
+          "storage_encrypted": true,
+          "tags": {
+            "team": "platform",
+            "environment": "production"
+          }
+        }
+      }
+    }
+  ]
+}

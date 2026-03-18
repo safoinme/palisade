@@ -1,0 +1,65 @@
+{
+  "format_version": "1.2",
+  "terraform_version": "1.7.0",
+  "resource_changes": [
+    {
+      "address": "aws_s3_bucket.app_data",
+      "type": "aws_s3_bucket",
+      "name": "app_data",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "bucket": "mycompany-app-data-prod",
+          "acl": "private",
+          "server_side_encryption_configuration": [
+            {
+              "rule": [
+                {
+                  "apply_server_side_encryption_by_default": [
+                    {
+                      "sse_algorithm": "aws:kms",
+                      "kms_master_key_id": "arn:aws:kms:us-east-1:123456789012:key/abcd-1234"
+                    }
+                  ]
+                }
+              ]
+            }
+          ],
+          "tags": {
+            "team": "platform",
+            "environment": "production",
+            "managed_by": "terraform"
+          }
+        }
+      }
+    },
+    {
+      "address": "aws_db_instance.primary",
+      "type": "aws_db_instance",
+      "name": "primary",
+      "provider_name": "registry.terraform.io/hashicorp/aws",
+      "change": {
+        "actions": ["create"],
+        "before": null,
+        "after": {
+          "identifier": "myapp-primary-db",
+          "engine": "postgres",
+          "engine_version": "15.4",
+          "instance_class": "db.r6g.large",
+          "allocated_storage": 100,
+          "storage_encrypted": true,
+          "kms_key_id": "arn:aws:kms:us-east-1:123456789012:key/efgh-5678",
+          "multi_az": true,
+          "backup_retention_period": 7,
+          "tags": {
+            "team": "platform",
+            "environment": "production",
+            "managed_by": "terraform"
+          }
+        }
+      }
+    }
+  ]
+}

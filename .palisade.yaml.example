@@ -1,0 +1,154 @@
+# =============================================================================
+# Palisade Configuration
+# =============================================================================
+# Copy this file to .palisade.yaml in your project root and customize.
+# All values shown below are the defaults unless noted otherwise.
+
+version: "1"
+
+# -----------------------------------------------------------------------------
+# Terraform Integration
+# -----------------------------------------------------------------------------
+terraform:
+  # Enable Terraform plan interception and analysis.
+  enabled: true
+
+  # Require `palisade plan` before `palisade apply` (prevents blind applies).
+  require_plan_before_apply: true
+
+  # Snapshot state before apply for rollback support.
+  state_snapshot: true
+
+  # Format for plan output: "json" or "text".
+  plan_output_format: json
+
+  # Path to the Terraform binary. Use "tofu" for OpenTofu.
+  binary_path: terraform
+
+  # Directories containing Terraform configurations.
+  working_dirs:
+    - "."
+
+# -----------------------------------------------------------------------------
+# Blast Radius Scoring
+# -----------------------------------------------------------------------------
+# The blast radius score (0-100) determines the risk level of a plan.
+# Score thresholds control automatic decisions:
+#   score < auto_approve_below          → ALLOW (auto-approved)
+#   auto_approve_below <= score < require_review_above → ALLOW (no override)
+#   score >= require_review_above       → REVIEW (requires human approval)
+#   score >= block_above                → BLOCK (hard block, not overridable)
+blast_radius:
+  auto_approve_below: 25
+  require_review_above: 50
+  block_above: 100
+
+  # Resource type weights multiply the base action weight (create=1, update=2,
+  # delete=5, replace=4). Increase weights for critical resources so that
+  # changes to them push the blast radius score higher.
+  # Default weight is 1.0 for unlisted resource types.
+  resource_weights:
+    aws_db_instance: 20.0
+    aws_rds_cluster: 20.0
+    aws_dynamodb_table: 15.0
+    aws_iam_policy: 5.0
+    aws_security_group: 5.0
+    aws_vpc: 10.0
+    aws_subnet: 3.0
+    aws_route_table: 3.0
+    aws_lambda_function: 2.0
+    aws_s3_bucket: 3.0
+
+# -----------------------------------------------------------------------------
+# Policies
+# -----------------------------------------------------------------------------
+# Policies evaluate Terraform plans using OPA/Rego rules. Each policy produces
+# one of: pass, warn, approval_required, or fail (hard block).
+policies:
+  # Built-in policies to enable. Available policies:
+  #   - no_wildcard_iam        : Blocks IAM policies with Action: "*"
+  #   - require_tags           : Warns on resources missing required tags
+  #   - require_encryption     : Warns on unencrypted S3/RDS/EBS resources
+  #   - block_database_deletion: Requires approval to delete databases
+  #   - block_vpc_deletion     : Requires approval to delete VPCs
+  #   - block_security_group_widen: Requires approval for 0.0.0.0/0 ingress
+  #   - limit_change_count     : Warns when change count exceeds threshold
+  #   - block_public_s3        : Blocks public S3 bucket ACLs
+  #   - warn_cost_spike        : Warns on potential cost increases
+  #   - require_naming_convention: Warns on non-standard resource names
+  builtin:
+    - no_wildcard_iam
+    - require_tags
+
+  # Directory containing custom .rego policy files.
+  # custom_rego_dir: ./policies
+
+  # Maximum number of resource changes before limit_change_count triggers.
+  change_count_threshold: 10
+
+  # Tags that must be present on every taggable resource (for require_tags).
+  required_tags:
+    - Environment
+    - Team
+
+# -----------------------------------------------------------------------------
+# Approval
+# -----------------------------------------------------------------------------
+# When a plan decision is REVIEW, an approval token is generated.
+# A human must run `palisade approve <token>` before the apply can proceed.
+approval:
+  # How long an approval token remains valid.
+  token_ttl: 1h
+
+  # Workspaces that always require human approval regardless of blast radius.
+  require_for_workspaces:
+    - production
+
+  # Workspaces that skip approval (overrides require_for_workspaces).
+  auto_approve_workspaces:
+    - dev
+
+# -----------------------------------------------------------------------------
+# Agent Integration
+# -----------------------------------------------------------------------------
+# Configure how Palisade integrates with AI coding agents.
+agents:
+  claude_code:
+    # Hook mode: "pre_and_post", "pre_only", or "disabled".
+    hook_mode: pre_and_post
+    # Port for the Claude Code hook server.
+    hook_port: 9091
+
+  codex:
+    # Generate exec policy file for OpenAI Codex CLI.
+    generate_exec_policy: true
+
+  universal:
+    # Install a PATH shim so any agent calling `terraform` is intercepted.
+    path_shim: true
+
+# -----------------------------------------------------------------------------
+# Audit Log
+# -----------------------------------------------------------------------------
+# Every plan, approval, and apply is recorded in a tamper-evident audit log.
+audit:
+  # Log format: "jsonl" or "json".
+  format: jsonl
+
+  # Path to the audit log file.
+  path: .palisade/audit.jsonl
+
+  # Enable hash-chain integrity (each entry includes hash of previous entry).
+  hash_chain: true
+
+  # Maximum log file size in MB before rotation.
+  max_size_mb: 50
+
+# -----------------------------------------------------------------------------
+# Server
+# -----------------------------------------------------------------------------
+# The Palisade MCP server exposes tools for AI agents via the Model Context
+# Protocol. It also serves the local approval and status APIs.
+server:
+  port: 9090
+  host: 127.0.0.1

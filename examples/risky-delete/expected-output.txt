@@ -1,0 +1,29 @@
+$ palisade plan
+
+Risk Analysis
+  Blast Radius:       29.0/100 (MEDIUM)
+  Total Resources:    4
+  Changes:            ~1 update  -2 delete  !1 replace
+
+  RESOURCE                                           ACTION     RISK
+  aws_db_instance.primary                            delete     110.0
+  aws_db_instance.replica                            delete     110.0
+  aws_dynamodb_table.sessions                        replace    60.0
+  aws_security_group.web                             update     10.0
+
+Policy Results
+  [PASS] block-wildcard-iam (builtin)
+  [PASS] require-tags (builtin)
+  [PASS] require-encryption (builtin)
+  [REVIEW] block-database-deletion (builtin)
+       Deletion of database resource 'aws_db_instance.primary' (aws_db_instance) requires approval
+       Deletion of database resource 'aws_db_instance.replica' (aws_db_instance) requires approval
+  [REVIEW] block-security-group-widen (builtin)
+       Security group 'aws_security_group.web' allows ingress from 0.0.0.0/0; requires approval
+
+Decision
+  Result:             REVIEW
+  - policy "block-database-deletion" requires approval
+  - policy "block-security-group-widen" requires approval
+
+Run `palisade approve <token>` to approve this operation.

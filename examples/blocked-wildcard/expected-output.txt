@@ -1,0 +1,25 @@
+$ palisade plan
+
+Risk Analysis
+  Blast Radius:       0.3/100 (LOW)
+  Total Resources:    3
+  Changes:            +3 create
+
+  RESOURCE                                           ACTION     RISK
+  aws_iam_policy.admin                               create     1.0
+  aws_iam_role.admin                                 create     1.0
+  aws_iam_role_policy_attachment.admin               create     1.0
+
+Policy Results
+  [FAIL] block-wildcard-iam (builtin)
+       IAM policy 'aws_iam_policy.admin' contains Action: '*'; wildcard actions are blocked
+  [PASS] require-tags (builtin)
+  [PASS] require-encryption (builtin)
+  [PASS] block-database-deletion (builtin)
+  [PASS] block-security-group-widen (builtin)
+
+Decision
+  Result:             BLOCK
+  - policy "block-wildcard-iam" failed
+
+This plan cannot proceed. Remove wildcard IAM actions and re-run.

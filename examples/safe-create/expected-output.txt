@@ -1,0 +1,23 @@
+$ palisade plan
+
+Risk Analysis
+  Blast Radius:       0.4/100 (LOW)
+  Total Resources:    4
+  Changes:            +4 create
+
+  RESOURCE                                           ACTION     RISK
+  aws_instance.web[0]                                create     1.1
+  aws_instance.web[1]                                create     1.1
+  aws_s3_bucket.assets                               create     1.0
+  aws_s3_bucket_server_side_encryption_configuration.assets  create     1.0
+
+Policy Results
+  [PASS] block-wildcard-iam (builtin)
+  [PASS] require-tags (builtin)
+  [PASS] require-encryption (builtin)
+  [PASS] block-database-deletion (builtin)
+  [PASS] block-security-group-widen (builtin)
+
+Decision
+  Result:             ALLOW
+  - blast radius score 0 is below auto-approve threshold 25
