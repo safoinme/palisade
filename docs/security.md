@@ -1,6 +1,6 @@
 # Security Model
 
-This document describes Palisade's threat model, security properties, trust boundaries, and deployment assumptions.
+This document describes Palisade's threat model, security properties, trust boundaries, and deployment assumptions for Terraform/OpenTofu and kubectl in v1.
 
 ---
 
@@ -26,7 +26,8 @@ Palisade is designed to protect against **accidental or unintended infrastructur
 
 | Threat | Mitigation |
 |---|---|
-| AI agent runs destructive Terraform apply without review | Plan-before-apply requirement, blast radius gating |
+| AI agent runs destructive Terraform/OpenTofu apply without review | Plan-before-apply requirement, blast radius gating |
+| AI agent runs destructive kubectl changes without review | Plan-before-apply requirement, blast radius gating |
 | Agent applies a plan that violates security policies | OPA/Rego policy evaluation blocks unsafe changes |
 | Agent applies a different plan than what was reviewed | Plan-hash-bound approval tokens |
 | Stale approval used after policies change | Policy bundle hash verification |
@@ -40,7 +41,7 @@ Palisade is designed to protect against **accidental or unintended infrastructur
 ┌─────────────────────────────────────────────────────┐
 │  TRUSTED                                            │
 │  ┌───────────────┐  ┌─────────────┐                │
-│  │ Palisade      │  │ Terraform   │                │
+│  │ Palisade      │  │ Selected    │                │
 │  │ Binary        │  │ Binary      │                │
 │  └───────────────┘  └─────────────┘                │
 │  ┌───────────────┐  ┌─────────────┐                │
@@ -58,7 +59,7 @@ Palisade is designed to protect against **accidental or unintended infrastructur
 
 Palisade trusts:
 - Its own binary and configuration files
-- The Terraform binary
+- The selected infrastructure binary (`terraform`, `tofu`, or `kubectl`)
 - Policy files (both builtin and custom)
 - The local filesystem for storage
 
@@ -77,7 +78,7 @@ Palisade does **not** trust:
 | Wildcard IAM permissions | `block_wildcard_iam` deny policy |
 | Unreviewed database deletions | `block_database_deletion` approve policy |
 | Unreviewed VPC deletions | `block_vpc_deletion` approve policy |
-| Wide-open security groups | `block_security_group_widen` approve policy |
+| Unreviewed kubectl deletions or privileged changes | Kubernetes deny and approve policies |
 | Large blast radius changes without review | Blast radius threshold gating |
 | Applying a plan that differs from what was reviewed | Plan hash verification in approval token |
 | Using an approval after policies have changed | Policy bundle hash verification |
@@ -93,7 +94,7 @@ Palisade does **not** trust:
 | Malicious actor with filesystem access modifying the Palisade binary | Binary integrity is outside scope (use code signing, SBOMs) |
 | Malicious actor modifying policy files to weaken protections | Policy files are in the trust boundary |
 | Terraform provider bugs or supply chain attacks | Terraform provider security is outside scope |
-| Agent bypassing Palisade entirely (running `terraform` directly) | Requires PATH shim or hook enforcement; determined bypass is possible with direct binary access |
+| Agent bypassing Palisade entirely (running `terraform`, `tofu`, or `kubectl` directly) | Requires PATH shim or hook enforcement; determined bypass is possible with direct binary access |
 | Secrets in Terraform state being exposed | State security is Terraform's responsibility |
 | HMAC key compromise (local signing key) | Local-mode key is hardcoded; enterprise mode would use proper key management |
 | Time-of-check-to-time-of-apply (TOCTOU) races | Plan file could theoretically be swapped between approval and apply |
@@ -102,7 +103,7 @@ Palisade does **not** trust:
 
 ## Deployment Tier Security Properties
 
-| Property | Tier 1 (CLI) | Tier 2 (MCP) | Tier 3 (CI/CD) | Tier 4 (Enterprise) |
+| Property | Tier 1 (CLI + PATH shim) | Tier 2 (MCP) | Tier 3 (CI/CD) | Tier 4 (Enterprise) |
 |---|---|---|---|---|
 | Plan-before-apply enforcement | Config flag | Config flag | Pipeline gate | Enforced |
 | Policy evaluation | Local | Local | Local | Centralized |
@@ -125,8 +126,8 @@ Approval tokens (`pkg/models/approval.go`, `pkg/audit/token.go`) provide cryptog
 |---|---|
 | `token_id` | Unique identifier (`apt_` prefix + 8 random chars) |
 | `operation_id` | Bound to a specific operation |
-| `plan_hash` | SHA-256 of the Terraform plan JSON |
-| `workspace` | Bound to a specific Terraform workspace |
+| `plan_hash` | SHA-256 of the approved plan JSON |
+| `workspace` | Bound to a specific workspace or environment |
 | `environment` | Optional environment binding |
 | `policy_bundle_hash` | SHA-256 of all loaded policy content |
 | `blast_radius_score` | Recorded at time of approval |
@@ -148,7 +149,7 @@ approver|approved_at_unix|expires_at_unix|palisade_version
 
 ### Verification Checks
 
-When `palisade apply` or `terraform_apply` is called, the token undergoes five verification checks:
+When `palisade apply` or the matching apply command is called, the token undergoes five verification checks:
 
 1. **Plan hash match**: `token.PlanHash == operation.PlanHash` — Prevents applying a different plan than what was approved.
 
@@ -209,7 +210,7 @@ The audit logger uses a mutex (`sync.Mutex`) to ensure thread-safe writes when m
 
 ## State Snapshot Security
 
-When `terraform.state_snapshot` is enabled, Palisade captures the Terraform state before each apply via `terraform state pull`.
+When state snapshots are enabled, Palisade captures the state before each apply via the selected tool's state export path.
 
 ### Purpose
 
@@ -217,7 +218,7 @@ State snapshots enable rollback if an apply produces unexpected results. The sna
 
 ### Security Considerations
 
-- **Sensitive data**: Terraform state may contain secrets (passwords, API keys, certificates). State snapshots inherit the same sensitivity.
+- **Sensitive data**: State files may contain secrets (passwords, API keys, certificates). Snapshots inherit the same sensitivity.
 - **File permissions**: Snapshots are written with mode `0644`. In sensitive environments, restrict `.palisade/` directory permissions.
 - **Retention**: Snapshots are not automatically cleaned up. Implement retention policies for compliance.
 
@@ -243,6 +244,18 @@ Custom policies (`policies.custom_rego_dir`) are loaded from the filesystem. Pro
 
 ---
 
+## Protection States
+
+Palisade reports three practical protection states:
+
+- `protected`: the PATH shim is active, so supported binaries are intercepted before execution.
+- `partially_protected`: MCP or hook-based routing is active, but the shell can still reach the underlying binaries directly.
+- `unprotected`: the agent can call the real binaries without Palisade in the path.
+
+The strongest local deployment mode in v1 is `protected`. MCP and hook-based modes are compatibility surfaces, not equivalent substitutes for the PATH shim.
+
+---
+
 ## Deployment Assumptions
 
 For Palisade to provide its security guarantees, the following must hold:
@@ -252,9 +265,9 @@ For Palisade to provide its security guarantees, the following must hold:
 | Palisade binary is not modified | Attacker could disable all checks |
 | `.palisade.yaml` is not maliciously modified | Attacker could set `auto_approve_below: 100` |
 | Policy files are not maliciously modified | Attacker could remove deny rules |
-| Terraform binary is legitimate | Malicious terraform could bypass plan analysis |
+| Selected infrastructure binary is legitimate | Malicious binary could bypass plan analysis |
 | Filesystem is not world-writable | Attacker could modify operation records |
-| Agent cannot directly call terraform binary | Agent could bypass Palisade entirely |
+| Agent cannot directly call the underlying binary | Agent could bypass Palisade entirely |
 | Clock is reasonably accurate | Token expiry checks could be bypassed |
 
 ### Recommendations
@@ -262,6 +275,6 @@ For Palisade to provide its security guarantees, the following must hold:
 1. **Store configs in version control** and review changes to `.palisade.yaml` and policy files
 2. **Use CI/CD pipelines** where Palisade is baked into the workflow (Tier 3+)
 3. **Enable hash-chain auditing** (`audit.hash_chain: true`) and periodically verify with `Logger.Verify()`
-4. **Use PATH shim** or hook-based integration to prevent agents from bypassing Palisade
+4. **Use PATH shim** as the default enforcement mode; use hook-based or MCP integration only as compatibility surfaces
 5. **Set restrictive file permissions** on `.palisade/` in shared environments
 6. **Monitor the audit log** for unexpected patterns (e.g., many blocked plans, rapid approve-apply cycles)

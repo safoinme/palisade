@@ -3,7 +3,6 @@ package mcp
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"os"
@@ -13,10 +12,9 @@ import (
 
 	"github.com/mark3labs/mcp-go/mcp"
 
-	"github.com/palisade-dev/palisade/pkg/analyze"
-	"github.com/palisade-dev/palisade/pkg/audit"
-	"github.com/palisade-dev/palisade/pkg/decide"
-	"github.com/palisade-dev/palisade/pkg/models"
+	"github.com/safoinme/palisade/pkg/analyze"
+	"github.com/safoinme/palisade/pkg/models"
+	"github.com/safoinme/palisade/pkg/tool"
 )
 
 func (s *Server) terraformBinary() string {
@@ -26,7 +24,7 @@ func (s *Server) terraformBinary() string {
 	return "terraform"
 }
 
-func (s *Server) handleTerraformPlan(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+func (s *Server) handleTerraformPlan(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
 	workingDir, err := req.RequireString("working_dir")
 	if err != nil {
 		return toolError("missing required parameter: working_dir. Provide the path to your Terraform directory."), nil
@@ -36,134 +34,14 @@ func (s *Server) handleTerraformPlan(_ context.Context, req mcp.CallToolRequest)
 		return toolError(fmt.Sprintf("working_dir %q is not a valid directory. Check the path and try again.", workingDir)), nil
 	}
 
-	// Build terraform plan command
-	args := []string{"plan", "-out=tfplan", "-input=false"}
-
-	if vars := req.GetArguments()["vars"]; vars != nil {
-		if varMap, ok := vars.(map[string]any); ok {
-			for k, v := range varMap {
-				args = append(args, fmt.Sprintf("-var=%s=%v", k, v))
-			}
-		}
-	}
-
-	for _, t := range req.GetStringSlice("targets", nil) {
-		args = append(args, fmt.Sprintf("-target=%s", t))
-	}
-	for _, vf := range req.GetStringSlice("var_files", nil) {
-		args = append(args, fmt.Sprintf("-var-file=%s", vf))
-	}
-
-	// Create operation
-	op := models.NewOperation(workingDir, "default")
-
-	// Run terraform plan
-	if err := op.TransitionTo(models.OperationStatusPlanning); err != nil {
-		return toolError(fmt.Sprintf("internal error: %v", err)), nil
-	}
-
-	cmd := exec.Command(s.terraformBinary(), args...)
-	cmd.Dir = workingDir
-	var planStderr bytes.Buffer
-	cmd.Stderr = &planStderr
-
-	if err := cmd.Run(); err != nil {
-		op.TransitionTo(models.OperationStatusFailed)
-		return toolError(fmt.Sprintf("terraform plan failed: %v\n%s\nEnsure Terraform is initialized in %s.", err, planStderr.String(), workingDir)), nil
-	}
-
-	// Convert plan to JSON
-	showCmd := exec.Command(s.terraformBinary(), "show", "-json", "tfplan")
-	showCmd.Dir = workingDir
-	planJSON, err := showCmd.Output()
+	terraformTool, err := s.registry.Get(tool.ToolTerraform)
 	if err != nil {
-		op.TransitionTo(models.OperationStatusFailed)
-		return toolError(fmt.Sprintf("terraform show failed: %v. The plan file may be corrupted.", err)), nil
+		return toolError("terraform tool not registered"), nil
 	}
 
-	// Compute plan hash
-	hash := sha256.Sum256(planJSON)
-	op.PlanHash = fmt.Sprintf("%x", hash[:])
-
-	if err := op.TransitionTo(models.OperationStatusPendingAnalysis); err != nil {
-		return toolError(fmt.Sprintf("internal error: %v", err)), nil
-	}
-	if err := op.TransitionTo(models.OperationStatusAnalyzing); err != nil {
-		return toolError(fmt.Sprintf("internal error: %v", err)), nil
-	}
-
-	// Analyze blast radius
-	plan, err := analyze.ParsePlanJSONBytes(planJSON)
+	result, err := s.planOrchestration(ctx, terraformTool, workingDir)
 	if err != nil {
-		op.TransitionTo(models.OperationStatusFailed)
-		return toolError(fmt.Sprintf("failed to parse plan: %v", err)), nil
-	}
-
-	weights := s.cfg.BlastRadius.ResourceWeights
-	if weights == nil {
-		weights = make(map[string]float64)
-	}
-	blastReport := analyze.ComputeBlastRadius(plan, weights)
-	op.BlastRadius = blastReport
-
-	// Evaluate policies
-	policyResults, err := s.policyEngine.Evaluate(planJSON, nil)
-	if err != nil {
-		op.TransitionTo(models.OperationStatusFailed)
-		return toolError(fmt.Sprintf("policy evaluation failed: %v", err)), nil
-	}
-	op.PolicyResults = policyResults
-
-	if err := op.TransitionTo(models.OperationStatusPendingDecision); err != nil {
-		return toolError(fmt.Sprintf("internal error: %v", err)), nil
-	}
-
-	// Make decision
-	decision := decide.Evaluate(blastReport, policyResults, &s.cfg.BlastRadius, op.Workspace, &s.cfg.Approval)
-	op.Decision = string(decision.Decision)
-
-	// Transition based on decision
-	switch decision.Decision {
-	case decide.Allow:
-		op.TransitionTo(models.OperationStatusApproved)
-	case decide.Block:
-		op.TransitionTo(models.OperationStatusDenied)
-	case decide.Review:
-		op.TransitionTo(models.OperationStatusPendingApproval)
-	}
-
-	// Persist operation and plan
-	if s.store != nil {
-		s.store.SaveOperation(op)
-		s.store.SavePlanJSON(op.ID, planJSON)
-	}
-
-	// Log audit entry
-	if s.logger != nil {
-		entry := &models.AuditEntry{
-			EventType:   models.EventTypePlanCompleted,
-			OperationID: op.ID,
-			Terraform:   &models.TerraformInfo{Dir: workingDir, Workspace: op.Workspace, PlanHash: op.PlanHash},
-			Analysis:    &models.AnalysisInfo{BlastRadius: blastReport},
-			Policy:      &models.PolicyInfo{Results: policyResults},
-			Decision:    &models.DecisionInfo{Decision: op.Decision, Reason: strings.Join(decision.Reasons, "; ")},
-		}
-		s.logger.Log(entry)
-	}
-
-	expiresAt := ""
-	if decision.ApprovalRequired {
-		expiresAt = time.Now().Add(s.cfg.Approval.TokenTTL.Duration).Format(time.RFC3339)
-	}
-
-	result := map[string]any{
-		"operation_id":      op.ID,
-		"plan_hash":         op.PlanHash,
-		"blast_radius":      blastReport,
-		"policy_results":    policyResults,
-		"decision":          op.Decision,
-		"approval_required": decision.ApprovalRequired,
-		"expires_at":        expiresAt,
+		return toolError(err.Error()), nil
 	}
 
 	return toolJSON(result)
@@ -239,7 +117,7 @@ func (s *Server) handleTerraformApply(_ context.Context, req mcp.CallToolRequest
 
 	outcome.Status = models.ApplyStatusSuccess
 	outcome.DurationMs = time.Since(start).Milliseconds()
-	parseApplyOutput(applyOut.String(), outcome)
+	outcome.Added, outcome.Changed, outcome.Destroyed = tool.ParseTerraformApplyOutput(applyOut.String())
 
 	op.Outcome = outcome
 	op.TransitionTo(models.OperationStatusCompleted)
@@ -271,6 +149,99 @@ func (s *Server) handleTerraformApply(_ context.Context, req mcp.CallToolRequest
 	}
 
 	return toolJSON(result)
+}
+
+func (s *Server) handleKubectlPlan(ctx context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	workingDir, err := req.RequireString("working_dir")
+	if err != nil {
+		return toolError("missing required parameter: working_dir. Provide the path to your Kubernetes manifests directory."), nil
+	}
+
+	if info, statErr := os.Stat(workingDir); statErr != nil || !info.IsDir() {
+		return toolError(fmt.Sprintf("working_dir %q is not a valid directory.", workingDir)), nil
+	}
+
+	kubectlTool, err := s.registry.Get(tool.ToolKubectl)
+	if err != nil {
+		return toolError("kubectl tool not registered"), nil
+	}
+
+	result, err := s.planOrchestration(ctx, kubectlTool, workingDir)
+	if err != nil {
+		return toolError(err.Error()), nil
+	}
+
+	return toolJSON(result)
+}
+
+func (s *Server) handleKubectlApply(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	opID, err := req.RequireString("operation_id")
+	if err != nil {
+		return toolError("missing required parameter: operation_id."), nil
+	}
+
+	if s.store == nil {
+		return toolError("audit store not configured."), nil
+	}
+
+	op, err := s.store.LoadOperation(opID)
+	if err != nil {
+		return toolError(fmt.Sprintf("operation %q not found: %v", opID, err)), nil
+	}
+
+	if op.Status != models.OperationStatusApproved {
+		return toolError(fmt.Sprintf("operation %q is in status %q, not approved.", opID, op.Status)), nil
+	}
+
+	kubectlTool, regErr := s.registry.Get(tool.ToolKubectl)
+	if regErr != nil {
+		return toolError("kubectl tool not registered"), nil
+	}
+
+	if err := op.TransitionTo(models.OperationStatusApplying); err != nil {
+		return toolError(fmt.Sprintf("cannot apply: %v", err)), nil
+	}
+	s.store.SaveOperation(op)
+
+	start := time.Now()
+	applyResult, err := kubectlTool.Apply(context.Background(), tool.ApplyOptions{Dir: op.WorkingDir})
+	if err != nil {
+		outcome := &models.ApplyOutcome{
+			Status:     models.ApplyStatusFailed,
+			Errors:     []string{err.Error()},
+			DurationMs: time.Since(start).Milliseconds(),
+		}
+		op.Outcome = outcome
+		op.TransitionTo(models.OperationStatusFailed)
+		s.store.SaveOperation(op)
+		return toolError(fmt.Sprintf("kubectl apply failed: %v", err)), nil
+	}
+
+	outcome := &models.ApplyOutcome{
+		DurationMs: time.Since(start).Milliseconds(),
+	}
+	if applyResult.Success {
+		outcome.Status = models.ApplyStatusSuccess
+		outcome.Added = applyResult.Added
+		outcome.Changed = applyResult.Changed
+		op.TransitionTo(models.OperationStatusCompleted)
+	} else {
+		outcome.Status = models.ApplyStatusFailed
+		outcome.Errors = applyResult.Errors
+		op.TransitionTo(models.OperationStatusFailed)
+	}
+
+	op.Outcome = outcome
+	s.store.SaveOperation(op)
+	s.store.SaveOutcome(opID, outcome)
+
+	return toolJSON(map[string]any{
+		"operation_id": opID,
+		"status":       outcome.Status,
+		"added":        outcome.Added,
+		"changed":      outcome.Changed,
+		"duration_ms":  outcome.DurationMs,
+	})
 }
 
 func (s *Server) handleBlastRadius(_ context.Context, req mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -367,56 +338,14 @@ func (s *Server) handleApproveOperation(_ context.Context, req mcp.CallToolReque
 		return toolError("missing required parameter: operation_id. Provide the operation ID to approve."), nil
 	}
 
-	if s.store == nil {
-		return toolError("audit store not configured. Cannot load operations."), nil
-	}
-
-	op, err := s.store.LoadOperation(opID)
-	if err != nil {
-		return toolError(fmt.Sprintf("operation %q not found: %v. Run terraform_plan first.", opID, err)), nil
-	}
-
-	if op.Status != models.OperationStatusPendingApproval {
-		return toolError(fmt.Sprintf("operation %q is in status %q, not pending_approval. Only pending_approval operations can be approved.", opID, op.Status)), nil
-	}
-
 	approver := req.GetString("approver", "mcp-client")
-	ttl := s.cfg.Approval.TokenTTL.Duration
-	if ttl == 0 {
-		ttl = 1 * time.Hour
-	}
 
-	signingKey := []byte("palisade-signing-key")
-	token, err := audit.GenerateToken(op, approver, ttl, signingKey)
+	result, err := s.approveOrchestration(opID, approver)
 	if err != nil {
-		return toolError(fmt.Sprintf("failed to generate approval token: %v", err)), nil
-	}
-	token.PolicyBundleHash = s.policyEngine.BundleHash()
-
-	op.ApprovalToken = token
-	if err := op.TransitionTo(models.OperationStatusApproved); err != nil {
-		return toolError(fmt.Sprintf("cannot approve: %v", err)), nil
+		return toolError(err.Error()), nil
 	}
 
-	s.store.SaveOperation(op)
-	s.store.SaveApproval(opID, token)
-
-	if s.logger != nil {
-		entry := &models.AuditEntry{
-			EventType:   models.EventTypeApprovalGranted,
-			OperationID: op.ID,
-			Approval:    &models.ApprovalInfo{TokenID: token.TokenID, Approver: approver},
-		}
-		s.logger.Log(entry)
-	}
-
-	return toolJSON(map[string]any{
-		"approved":     true,
-		"operation_id": opID,
-		"token_id":     token.TokenID,
-		"approver":     approver,
-		"expires_at":   token.ExpiresAt.Format(time.RFC3339),
-	})
+	return toolJSON(result)
 }
 
 // toolError returns an MCP error result with actionable message.
@@ -433,14 +362,3 @@ func toolJSON(data any) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultText(string(b)), nil
 }
 
-// parseApplyOutput extracts resource counts from terraform apply output.
-func parseApplyOutput(output string, outcome *models.ApplyOutcome) {
-	// Terraform outputs a line like: "Apply complete! Resources: 1 added, 2 changed, 3 destroyed."
-	for _, line := range strings.Split(output, "\n") {
-		if strings.Contains(line, "Apply complete!") {
-			fmt.Sscanf(line, "Apply complete! Resources: %d added, %d changed, %d destroyed.",
-				&outcome.Added, &outcome.Changed, &outcome.Destroyed)
-			return
-		}
-	}
-}

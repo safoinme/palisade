@@ -27,6 +27,7 @@ type AgentInfo struct {
 }
 
 type TerraformInfo struct {
+	Tool      string `json:"tool,omitempty"`
 	Dir       string `json:"dir,omitempty"`
 	Workspace string `json:"workspace,omitempty"`
 	PlanHash  string `json:"plan_hash,omitempty"`

@@ -5,7 +5,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/palisade-dev/palisade/pkg/models"
+	"github.com/safoinme/palisade/pkg/models"
 )
 
 func testPoliciesDir(t *testing.T) string {
@@ -34,8 +34,8 @@ func TestLoadPolicies(t *testing.T) {
 		t.Fatalf("LoadPolicies: %v", err)
 	}
 
-	if len(policies) != 10 {
-		t.Errorf("expected 10 policies, got %d", len(policies))
+	if len(policies) != 24 {
+		t.Errorf("expected 24 policies, got %d", len(policies))
 		for name := range policies {
 			t.Logf("  loaded: %s", name)
 		}

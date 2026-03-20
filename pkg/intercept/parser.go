@@ -14,9 +14,22 @@ type ParsedCommand struct {
 }
 
 var dangerousFlags = map[string]bool{
-	"--auto-approve": true,
-	"--force":        true,
-	"-f":             true,
+	"--auto-approve":  true,
+	"--force":         true,
+	"-f":              true,
+	"--grace-period=0": true,
+}
+
+// kubectlDangerousSubcommands lists kubectl subcommands that modify cluster state.
+var kubectlDangerousSubcommands = map[string]bool{
+	"apply":   true,
+	"delete":  true,
+	"replace": true,
+	"patch":   true,
+	"scale":   true,
+	"drain":   true,
+	"cordon":  true,
+	"taint":   true,
 }
 
 // ParseCommand parses a shell command string into a ParsedCommand.

@@ -1,0 +1,18 @@
+{
+  "tool": "kubectl",
+  "resource_changes": [
+    {
+      "address": "default/Namespace/legacy-system",
+      "resource_type": "Namespace",
+      "action": "delete",
+      "provider": "kubernetes",
+      "before": {
+        "apiVersion": "v1",
+        "kind": "Namespace",
+        "metadata": {
+          "name": "legacy-system"
+        }
+      }
+    }
+  ]
+}

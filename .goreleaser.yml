@@ -25,7 +25,7 @@ brews:
       owner: palisade-dev
       name: homebrew-tap
     name: palisade
-    homepage: "https://github.com/palisade-dev/palisade"
+    homepage: "https://github.com/safoinme/palisade"
     description: "Policy-aware Terraform gateway for AI agents"
     install: |
       bin.install "palisade"

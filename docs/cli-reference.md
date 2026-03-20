@@ -29,6 +29,7 @@ These flags apply to all commands:
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--config` | `string` | `.palisade.yaml` | Path to config file. If not set, uses [config layering](configuration.md#configuration-layering). |
+| `--tool` | `string` | `""` | Infrastructure tool to use (`terraform`, `kubectl`; auto-detect if empty) |
 | `--json` | `bool` | `false` | Output in JSON format (machine-readable) |
 | `--verbose` | `bool` | `false` | Enable verbose output to stderr |
 | `--dry-run` | `bool` | `false` | Preview changes without applying |
@@ -61,14 +62,14 @@ $ palisade init
 
 Next steps:
   1. Edit .palisade.yaml to customize policies and thresholds
-  2. Run: palisade plan --dir <terraform-dir>
+  2. Run: palisade plan --dir <infra-dir> [--tool kubectl]
 ```
 
 ---
 
 ### palisade plan
 
-Run `terraform plan` with blast radius analysis and policy evaluation.
+Run an infrastructure plan with blast radius analysis and policy evaluation.
 
 ```
 palisade plan [flags]
@@ -78,18 +79,19 @@ palisade plan [flags]
 
 | Flag | Type | Default | Description |
 |---|---|---|---|
-| `--dir` | `string` | `.` | Terraform working directory |
+| `--dir` | `string` | `.` | Working directory |
 
 **Behavior:**
 
 1. Loads configuration (see [Configuration Layering](configuration.md#configuration-layering))
-2. Runs `terraform plan -out=<op_id>.tfplan -no-color` in the specified directory
-3. Converts the plan to JSON via `terraform show -json`
-4. Computes SHA-256 hash of the plan JSON
-5. Computes blast radius score using action weights, resource weights, and dependency bonuses
-6. Evaluates all active OPA/Rego policies against the plan JSON
-7. Produces a decision: `ALLOW`, `REVIEW`, or `BLOCK`
-8. Saves the operation record to `.palisade/operations/<op_id>/`
+2. Resolves the tool via `--tool` or auto-detection
+3. Runs `terraform plan -out=<op_id>.tfplan -no-color` or `kubectl apply --dry-run=server -o json` in the specified directory
+4. Converts the plan or dry-run output to JSON
+5. Computes SHA-256 hash of the plan JSON
+6. Computes blast radius score using action weights, resource weights, and dependency bonuses
+7. Evaluates all active OPA/Rego policies against the plan JSON
+8. Produces a decision: `ALLOW`, `REVIEW`, or `BLOCK`
+9. Saves the operation record to `.palisade/operations/<op_id>/`
 
 **Decision outcomes:**
 
@@ -114,7 +116,7 @@ palisade plan [flags]
 
 ### palisade approve
 
-Approve a pending operation to allow `terraform apply`.
+Approve a pending operation to allow the matching apply command.
 
 ```
 palisade approve OP_ID
@@ -134,7 +136,7 @@ palisade approve OP_ID
 4. Saves the approval token to `.palisade/operations/<op_id>/approval.json`
 5. Transitions the operation status to `approved`
 6. Logs an `approval_granted` audit entry
-7. Unless `--dry-run` is set, immediately proceeds to apply (snapshots state, runs `terraform apply`)
+7. Unless `--dry-run` is set, immediately proceeds to apply (snapshots state, runs the matching apply command)
 
 **JSON output** (`--json`):
 
@@ -171,8 +173,8 @@ palisade apply OP_ID
    - Policy bundle hash matches (prevents stale approvals after policy changes)
    - Workspace matches
    - HMAC signature is valid
-4. Snapshots Terraform state (if `terraform.state_snapshot` is enabled)
-5. Runs `terraform apply` with the saved plan file
+4. Snapshots state (if state snapshots are enabled)
+5. Runs the saved apply path with the approved plan file
 6. Saves the outcome (success/failed) and logs an `apply_completed` audit entry
 
 **Token verification errors:**
@@ -217,7 +219,7 @@ Shows the policy bundle hash, enabled builtin policies, and custom policy direct
 
 #### palisade policy test
 
-Evaluate policies against a Terraform plan JSON file.
+Evaluate policies against a plan JSON file.
 
 ```
 palisade policy test --plan PLAN_FILE
@@ -227,7 +229,7 @@ palisade policy test --plan PLAN_FILE
 
 | Flag | Type | Required | Description |
 |---|---|---|---|
-| `--plan` | `string` | Yes | Path to a Terraform plan JSON file (`terraform show -json` output) |
+| `--plan` | `string` | Yes | Path to a plan JSON file (`terraform show -json` or equivalent dry-run output) |
 
 Computes blast radius and evaluates all policies, displaying results without creating an operation.
 
@@ -307,7 +309,7 @@ palisade serve [flags]
 
 **HTTP mode** (default): Starts an HTTP server with a `/health` endpoint.
 
-**MCP mode** (`--mcp`): Starts the MCP server exposing all 6 Palisade tools for AI agent integration. See [MCP Integration](mcp-integration.md).
+**MCP mode** (`--mcp`): Starts the MCP server exposing all 8 Palisade tools for AI agent integration. See [MCP Integration](mcp-integration.md).
 
 The server listens on the address configured in `server.host` and `server.port` (default: `127.0.0.1:9090`).
 
@@ -323,7 +325,7 @@ palisade setup [command]
 
 #### palisade setup claude-code
 
-Print Claude Code hook configuration as JSON.
+Print or install Claude Code hook configuration.
 
 ```bash
 $ palisade setup claude-code
@@ -335,7 +337,7 @@ $ palisade setup claude-code
         "hooks": [
           {
             "type": "command",
-            "command": "palisade plan --json --dir ."
+            "command": "palisade hook claude-code"
           }
         ]
       }
@@ -344,21 +346,37 @@ $ palisade setup claude-code
 }
 ```
 
+Use `palisade setup claude-code --install` to write this hook into Claude settings. The default scope is `.claude/settings.local.json`; use `--scope project` or `--scope user` to target a different Claude settings file.
+
 #### palisade setup codex
 
-Print Codex MCP client configuration as JSON.
+Print or install Codex MCP client configuration.
 
 ```bash
 $ palisade setup codex
 {
-  "mcpServers": {
-    "palisade": {
-      "command": "palisade",
-      "args": ["serve", "--mcp"]
-    }
+  "name": "palisade",
+  "command": "palisade",
+  "args": ["serve", "--mcp"],
+  "shim_setup": {
+    "bin_dir": ".palisade/bin"
   }
 }
 ```
+
+Use `palisade setup codex --install` to run `codex mcp add palisade -- palisade serve --mcp` and install local shims. To make direct shell calls hit Palisade first, prepend `.palisade/bin` to `PATH` before launching Codex.
+
+#### palisade hook claude-code
+
+Handle Claude Code `PreToolUse` hook input from stdin. Claude sends hook payload JSON on stdin and Palisade returns structured `hookSpecificOutput` only when it needs to deny or rewrite a Bash tool call.
+
+#### palisade shim install
+
+Install local wrapper binaries into `.palisade/bin` by default. Supported wrappers are `terraform`, `tofu`, and `kubectl`.
+
+#### palisade shim uninstall
+
+Remove previously installed wrapper binaries from the shim directory.
 
 ---
 

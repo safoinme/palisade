@@ -1,0 +1,55 @@
+{
+  "tool": "kubectl",
+  "resource_changes": [
+    {
+      "address": "web/Deployment/nginx",
+      "resource_type": "apps/Deployment",
+      "action": "create",
+      "provider": "kubernetes",
+      "after": {
+        "apiVersion": "apps/v1",
+        "kind": "Deployment",
+        "metadata": {
+          "name": "nginx",
+          "namespace": "web"
+        },
+        "spec": {
+          "replicas": 2,
+          "template": {
+            "spec": {
+              "containers": [
+                {
+                  "name": "nginx",
+                  "image": "nginx:1.25",
+                  "resources": {
+                    "limits": {
+                      "cpu": "500m",
+                      "memory": "128Mi"
+                    }
+                  },
+                  "securityContext": {
+                    "runAsNonRoot": true
+                  }
+                }
+              ]
+            }
+          }
+        }
+      }
+    },
+    {
+      "address": "web/Service/nginx",
+      "resource_type": "Service",
+      "action": "create",
+      "provider": "kubernetes",
+      "after": {
+        "apiVersion": "v1",
+        "kind": "Service",
+        "metadata": {
+          "name": "nginx",
+          "namespace": "web"
+        }
+      }
+    }
+  ]
+}

@@ -6,7 +6,7 @@ import (
 )
 
 func TestNewOperation(t *testing.T) {
-	op := NewOperation("/tmp/terraform", "default")
+	op := NewOperation("terraform", "/tmp/terraform", "default")
 
 	if !strings.HasPrefix(op.ID, "op_") {
 		t.Errorf("expected ID prefix 'op_', got %s", op.ID)
@@ -31,7 +31,7 @@ func TestNewOperation(t *testing.T) {
 func TestOperationIDUniqueness(t *testing.T) {
 	ids := make(map[string]bool)
 	for i := 0; i < 100; i++ {
-		op := NewOperation("/tmp", "default")
+		op := NewOperation("terraform", "/tmp", "default")
 		if ids[op.ID] {
 			t.Fatalf("duplicate ID generated: %s", op.ID)
 		}
@@ -41,7 +41,7 @@ func TestOperationIDUniqueness(t *testing.T) {
 
 func TestOperationIDFormat(t *testing.T) {
 	for i := 0; i < 50; i++ {
-		op := NewOperation("/tmp", "default")
+		op := NewOperation("terraform", "/tmp", "default")
 		suffix := op.ID[3:]
 		for _, c := range suffix {
 			if !((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9')) {
@@ -88,7 +88,7 @@ func TestValidTransitions(t *testing.T) {
 }
 
 func TestTransitionToUpdatesTimestamp(t *testing.T) {
-	op := NewOperation("/tmp", "default")
+	op := NewOperation("terraform", "/tmp", "default")
 	before := op.UpdatedAt
 
 	err := op.TransitionTo(OperationStatusPlanning)
@@ -104,7 +104,7 @@ func TestTransitionToUpdatesTimestamp(t *testing.T) {
 }
 
 func TestTransitionToInvalid(t *testing.T) {
-	op := NewOperation("/tmp", "default")
+	op := NewOperation("terraform", "/tmp", "default")
 	err := op.TransitionTo(OperationStatusCompleted)
 	if err == nil {
 		t.Error("expected error for invalid transition")
@@ -115,7 +115,7 @@ func TestTransitionToInvalid(t *testing.T) {
 }
 
 func TestFullLifecycle(t *testing.T) {
-	op := NewOperation("/tmp", "default")
+	op := NewOperation("terraform", "/tmp", "default")
 	steps := []OperationStatus{
 		OperationStatusPlanning,
 		OperationStatusPendingAnalysis,

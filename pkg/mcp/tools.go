@@ -7,6 +7,8 @@ import (
 func (s *Server) registerTools() {
 	s.mcpServer.AddTool(terraformPlanTool(), s.handleTerraformPlan)
 	s.mcpServer.AddTool(terraformApplyTool(), s.handleTerraformApply)
+	s.mcpServer.AddTool(kubectlPlanTool(), s.handleKubectlPlan)
+	s.mcpServer.AddTool(kubectlApplyTool(), s.handleKubectlApply)
 	s.mcpServer.AddTool(blastRadiusTool(), s.handleBlastRadius)
 	s.mcpServer.AddTool(checkPolicyTool(), s.handleCheckPolicy)
 	s.mcpServer.AddTool(stateListTool(), s.handleStateList)
@@ -84,6 +86,30 @@ func stateListTool() mcp.Tool {
 		mcp.WithString("working_dir",
 			mcp.Required(),
 			mcp.Description("Path to the Terraform working directory"),
+		),
+	)
+}
+
+func kubectlPlanTool() mcp.Tool {
+	return mcp.NewTool("kubectl_plan",
+		mcp.WithDescription("Run kubectl dry-run, analyze blast radius, evaluate policies, and produce a decision. Returns operation details including whether approval is required."),
+		mcp.WithReadOnlyHintAnnotation(true),
+		mcp.WithDestructiveHintAnnotation(false),
+		mcp.WithString("working_dir",
+			mcp.Required(),
+			mcp.Description("Path to the directory containing Kubernetes manifests"),
+		),
+	)
+}
+
+func kubectlApplyTool() mcp.Tool {
+	return mcp.NewTool("kubectl_apply",
+		mcp.WithDescription("Apply Kubernetes manifests from a previously planned operation. Requires approval if the plan indicated REVIEW."),
+		mcp.WithReadOnlyHintAnnotation(false),
+		mcp.WithDestructiveHintAnnotation(true),
+		mcp.WithString("operation_id",
+			mcp.Required(),
+			mcp.Description("The operation ID from a previous kubectl_plan call"),
 		),
 	)
 }

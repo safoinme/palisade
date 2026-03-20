@@ -36,9 +36,11 @@ var validTransitions = map[OperationStatus][]OperationStatus{
 type Operation struct {
 	ID              string              `json:"id"`
 	Status          OperationStatus     `json:"status"`
+	Tool            string              `json:"tool"`
 	CreatedAt       time.Time           `json:"created_at"`
 	UpdatedAt       time.Time           `json:"updated_at"`
 	TerraformDir    string              `json:"terraform_dir"`
+	WorkingDir      string              `json:"working_dir"`
 	Workspace       string              `json:"workspace"`
 	PlanFile        string              `json:"plan_file,omitempty"`
 	PlanHash        string              `json:"plan_hash,omitempty"`
@@ -63,14 +65,19 @@ func generateID(prefix string) string {
 	return prefix + string(b)
 }
 
-func NewOperation(dir, workspace string) *Operation {
+func NewOperation(toolName, dir, workspace string) *Operation {
 	now := time.Now().UTC()
+	if toolName == "" {
+		toolName = "terraform"
+	}
 	return &Operation{
 		ID:           generateID("op_"),
 		Status:       OperationStatusPendingPlan,
+		Tool:         toolName,
 		CreatedAt:    now,
 		UpdatedAt:    now,
 		TerraformDir: dir,
+		WorkingDir:   dir,
 		Workspace:    workspace,
 	}
 }

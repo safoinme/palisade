@@ -6,6 +6,28 @@ import "time"
 func DefaultConfig() *Config {
 	return &Config{
 		Version: "1",
+		Kubectl: KubectlConfig{
+			Enabled:    false,
+			BinaryPath: "kubectl",
+			Namespace:  "default",
+			DryRunMode: "server",
+			ResourceWeights: map[string]float64{
+				"Namespace":             8.0,
+				"CustomResourceDefinition": 7.0,
+				"StatefulSet":           5.0,
+				"PersistentVolumeClaim": 5.0,
+				"Deployment":            3.0,
+				"Service":               3.0,
+				"ConfigMap":             1.0,
+				"Secret":                2.0,
+				"Ingress":               2.0,
+				"ServiceAccount":        2.0,
+				"Role":                  2.0,
+				"RoleBinding":           2.0,
+				"ClusterRole":           4.0,
+				"ClusterRoleBinding":    4.0,
+			},
+		},
 		Terraform: TerraformConfig{
 			Enabled:                true,
 			RequirePlanBeforeApply: true,

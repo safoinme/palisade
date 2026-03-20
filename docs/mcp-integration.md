@@ -1,6 +1,6 @@
 # MCP Integration
 
-Palisade exposes infrastructure safety tools to AI agents via the [Model Context Protocol (MCP)](https://modelcontextprotocol.io). This document covers registration, tool definitions, annotations, interaction patterns, and error handling.
+Palisade exposes infrastructure safety tools to AI agents via the [Model Context Protocol (MCP)](https://modelcontextprotocol.io). MCP is a secondary integration surface over the same core engine used by the CLI + PATH shim path. This document covers registration, tool definitions, annotations, interaction patterns, and error handling.
 
 ---
 
@@ -16,6 +16,8 @@ Palisade exposes infrastructure safety tools to AI agents via the [Model Context
 - [Tool Definitions](#tool-definitions)
   - [terraform_plan](#terraform_plan)
   - [terraform_apply](#terraform_apply)
+  - [kubectl_plan](#kubectl_plan)
+  - [kubectl_apply](#kubectl_apply)
   - [blast_radius](#blast_radius)
   - [check_policy](#check_policy)
   - [state_list](#state_list)
@@ -31,18 +33,18 @@ Palisade exposes infrastructure safety tools to AI agents via the [Model Context
 
 The Model Context Protocol (MCP) is a standard for connecting AI systems with external tools and data sources. By exposing Palisade as an MCP server, any MCP-compatible AI agent can:
 
-- Run guarded Terraform plans with automatic risk analysis
+- Run guarded Terraform/OpenTofu or kubectl plans with automatic risk analysis
 - Check policies before making infrastructure changes
 - Request and receive approval through a controlled workflow
 - Apply changes only after proper authorization
 
-This ensures that AI agents operating on infrastructure are subject to the same safety guardrails as human operators, without requiring custom integration code for each agent.
+This ensures that AI agents operating on infrastructure are subject to the same safety guardrails as human operators, without requiring custom integration code for each agent. For local enforcement, CLI + PATH shim remains the recommended primary workflow.
 
 ---
 
 ## Starting the MCP Server
 
-### Stdio Mode (recommended for local agents)
+### Stdio Mode (secondary local agent surface)
 
 ```bash
 palisade serve --mcp
@@ -69,10 +71,12 @@ The MCP server identifies itself as:
 Generate the hook configuration:
 
 ```bash
-palisade setup claude-code
+palisade setup claude-code --install
 ```
 
-This outputs a `PreToolUse` hook configuration that intercepts Bash tool calls. Add it to `.claude/settings.json`:
+By default, this writes a `PreToolUse` command hook into `.claude/settings.local.json` so Claude Code runs `palisade hook claude-code` before Bash tool calls.
+
+Equivalent hook entry:
 
 ```json
 {
@@ -83,7 +87,7 @@ This outputs a `PreToolUse` hook configuration that intercepts Bash tool calls. 
         "hooks": [
           {
             "type": "command",
-            "command": "palisade plan --json --dir ."
+            "command": "palisade hook claude-code"
           }
         ]
       }
@@ -99,21 +103,11 @@ Alternatively, register Palisade as an MCP server for direct tool access. Claude
 Generate the MCP configuration:
 
 ```bash
-palisade setup codex
+palisade setup codex --install
+export PATH="$(pwd)/.palisade/bin:$PATH"
 ```
 
-Add the output to your Codex MCP configuration:
-
-```json
-{
-  "mcpServers": {
-    "palisade": {
-      "command": "palisade",
-      "args": ["serve", "--mcp"]
-    }
-  }
-}
-```
+This runs `codex mcp add palisade -- palisade serve --mcp` and installs local PATH shims. Prepending `.palisade/bin` to `PATH` is what forces direct `terraform`, `tofu`, and `kubectl` shell commands through Palisade.
 
 ### Cursor
 
@@ -143,7 +137,7 @@ args: ["serve", "--mcp"]
 
 ## Tool Definitions
 
-The MCP server registers 6 tools. Each tool has typed parameters, descriptions, and annotation hints.
+The MCP server registers 8 tools. Each tool has typed parameters, descriptions, and annotation hints.
 
 ### terraform_plan
 
@@ -205,7 +199,7 @@ Apply a previously planned Terraform operation. Requires a valid approval token.
 
 **Pre-conditions:**
 - Operation must be in `approved` status
-- If `terraform.state_snapshot` is enabled, state is snapshotted before apply
+- If state snapshots are enabled, state is snapshotted before apply
 
 **Response:**
 
@@ -223,9 +217,9 @@ Apply a previously planned Terraform operation. Requires a valid approval token.
 
 ---
 
-### blast_radius
+### kubectl_plan
 
-Analyze a Terraform plan JSON file and compute the blast radius score.
+Run a kubectl dry-run, analyze blast radius, evaluate policies, and produce a decision.
 
 **Annotations**: `readOnlyHint: true`, `destructiveHint: false`
 
@@ -233,7 +227,78 @@ Analyze a Terraform plan JSON file and compute the blast radius score.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `plan_json_path` | `string` | Yes | Path to the Terraform plan JSON file |
+| `working_dir` | `string` | Yes | Path to the directory containing Kubernetes manifests |
+
+**Response:**
+
+```json
+{
+  "operation_id": "op_k8s1",
+  "plan_hash": "abc123...",
+  "blast_radius": {
+    "score": 18.0,
+    "level": "LOW",
+    "total_resources": 4,
+    "creates": 2,
+    "updates": 1,
+    "deletes": 1,
+    "replaces": 0
+  },
+  "policy_results": [
+    { "name": "block_privileged_containers", "source": "builtin", "result": "pass" }
+  ],
+  "decision": "REVIEW",
+  "approval_required": true,
+  "expires_at": ""
+}
+```
+
+When `approval_required` is `true`, the agent must call `approve_operation` before `kubectl_apply`.
+
+---
+
+### kubectl_apply
+
+Apply Kubernetes manifests from a previously planned operation. Requires a valid approval token when the plan required review.
+
+**Annotations**: `readOnlyHint: false`, `destructiveHint: true`
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `operation_id` | `string` | Yes | The operation ID from a previous `kubectl_plan` call |
+
+**Pre-conditions:**
+- Operation must be in `approved` status
+
+**Response:**
+
+```json
+{
+  "operation_id": "op_k8s1",
+  "status": "success",
+  "added": 1,
+  "changed": 2,
+  "destroyed": 0,
+  "duration_ms": 18200,
+  "state_snapshot": "op_k8s1.tfstate"
+}
+```
+
+---
+
+### blast_radius
+
+Analyze a plan JSON file and compute the blast radius score.
+
+**Annotations**: `readOnlyHint: true`, `destructiveHint: false`
+
+**Parameters:**
+
+| Name | Type | Required | Description |
+|---|---|---|---|
+| `plan_json_path` | `string` | Yes | Path to the plan JSON file |
 
 **Response:**
 
@@ -256,7 +321,7 @@ Analyze a Terraform plan JSON file and compute the blast radius score.
 
 ### check_policy
 
-Evaluate OPA/Rego policies against a Terraform plan JSON file.
+Evaluate OPA/Rego policies against a plan JSON file.
 
 **Annotations**: `readOnlyHint: true`, `destructiveHint: false`
 
@@ -264,7 +329,7 @@ Evaluate OPA/Rego policies against a Terraform plan JSON file.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `plan_json_path` | `string` | Yes | Path to the Terraform plan JSON file |
+| `plan_json_path` | `string` | Yes | Path to the plan JSON file |
 | `policy_filter` | `string[]` | No | List of policy names to evaluate (evaluates all if empty) |
 
 **Response:**
@@ -293,7 +358,7 @@ Evaluate OPA/Rego policies against a Terraform plan JSON file.
 
 ### state_list
 
-List all resources currently tracked in Terraform state.
+List all resources currently tracked in Terraform or OpenTofu state.
 
 **Annotations**: `readOnlyHint: true`, `destructiveHint: false`
 
@@ -301,7 +366,7 @@ List all resources currently tracked in Terraform state.
 
 | Name | Type | Required | Description |
 |---|---|---|---|
-| `working_dir` | `string` | Yes | Path to the Terraform working directory |
+| `working_dir` | `string` | Yes | Path to the working directory |
 
 **Response:**
 
@@ -319,7 +384,7 @@ List all resources currently tracked in Terraform state.
 
 ### approve_operation
 
-Generate an approval token for a pending operation, allowing it to proceed to `terraform_apply`.
+Generate an approval token for a pending operation, allowing it to proceed to the matching apply command.
 
 **Annotations**: `readOnlyHint: false`, `destructiveHint: false`
 
@@ -355,6 +420,8 @@ MCP tool annotations help agents understand the safety characteristics of each t
 |---|---|---|---|
 | `terraform_plan` | `true` | `false` | Safe to call freely; only reads/analyzes |
 | `terraform_apply` | `false` | `true` | Destructive; modifies infrastructure |
+| `kubectl_plan` | `true` | `false` | Safe to call freely; only reads/analyzes |
+| `kubectl_apply` | `false` | `true` | Destructive; modifies infrastructure |
 | `blast_radius` | `true` | `false` | Pure analysis, no side effects |
 | `check_policy` | `true` | `false` | Pure evaluation, no side effects |
 | `state_list` | `true` | `false` | Read-only state query |
@@ -375,19 +442,19 @@ Palisade enforces a **read-first, write-gated** interaction pattern:
 ┌─────────────────────────────────────────────────────────────┐
 │                    Agent Workflow                            │
 │                                                             │
-│  1. terraform_plan (read-only)                              │
+│  1. terraform_plan or kubectl_plan (read-only)              │
 │     ↓                                                       │
 │  2. Review blast_radius + policy results                    │
 │     ↓                                                       │
-│  3. If ALLOW: terraform_apply directly                      │
-│     If REVIEW: approve_operation → terraform_apply          │
+│  3. If ALLOW: matching apply directly                        │
+│     If REVIEW: approve_operation → matching apply            │
 │     If BLOCK: Stop, fix issues                              │
 │                                                             │
 └─────────────────────────────────────────────────────────────┘
 ```
 
 Key safety properties:
-- **No blind applies**: `terraform_apply` requires a prior `terraform_plan` that produced an operation ID
+- **No blind applies**: `terraform_apply` and `kubectl_apply` require a prior matching plan that produced an operation ID
 - **Approval gating**: Operations requiring review must be approved before apply
 - **Plan binding**: The approval token is bound to the specific plan hash; re-planning invalidates the approval
 - **Time-limited**: Approval tokens expire based on `approval.token_ttl`
@@ -404,7 +471,7 @@ All errors are returned as MCP tool errors with actionable messages:
   "content": [
     {
       "type": "text",
-      "text": "missing required parameter: working_dir. Provide the path to your Terraform directory."
+      "text": "missing required parameter: working_dir. Provide the path to your working directory."
     }
   ]
 }
@@ -416,8 +483,8 @@ Common error patterns:
 |---|---|---|
 | `missing required parameter: X` | Required parameter not provided | Include the parameter |
 | `working_dir "X" is not a valid directory` | Directory doesn't exist | Check path |
-| `terraform plan failed: ...` | Terraform error | Ensure `terraform init` has been run |
-| `operation "X" not found` | Invalid operation ID | Run `terraform_plan` first |
+| `terraform plan failed: ...` | Terraform/OpenTofu error | Ensure `terraform init` has been run |
+| `operation "X" not found` | Invalid operation ID | Run the matching plan first |
 | `operation "X" is in status "Y", not approved` | Apply without approval | Call `approve_operation` first |
 | `operation "X" is in status "Y", not pending_approval` | Approve non-pending op | Only pending_approval ops can be approved |
 
@@ -440,15 +507,7 @@ Agent → terraform_apply(operation_id: "op_abc")
   ← {status: "success", added: 2, changed: 0, destroyed: 0, duration_ms: 30150}
 ```
 
-For low-risk changes:
-
-```
-Agent → terraform_plan(working_dir: "./infra/dev")
-  ← {operation_id: "op_def", decision: "ALLOW", approval_required: false, ...}
-
-Agent → terraform_apply(operation_id: "op_def")
-  ← {status: "success", added: 1, changed: 0, destroyed: 0, duration_ms: 12500}
-```
+For Kubernetes manifests, the same flow uses `kubectl_plan` and `kubectl_apply`.
 
 For blocked changes:
 

@@ -5,9 +5,10 @@ import (
 
 	"github.com/mark3labs/mcp-go/server"
 
-	"github.com/palisade-dev/palisade/internal/config"
-	"github.com/palisade-dev/palisade/pkg/audit"
-	"github.com/palisade-dev/palisade/pkg/policy"
+	"github.com/safoinme/palisade/internal/config"
+	"github.com/safoinme/palisade/pkg/audit"
+	"github.com/safoinme/palisade/pkg/policy"
+	"github.com/safoinme/palisade/pkg/tool"
 )
 
 // Server wraps an MCP server exposing Palisade tools for AI agent integration.
@@ -17,15 +18,26 @@ type Server struct {
 	policyEngine *policy.Engine
 	store        *audit.Store
 	logger       *audit.Logger
+	registry     *tool.Registry
 }
 
 // NewServer creates a new MCP server with all Palisade tools registered.
 func NewServer(cfg *config.Config, policyEngine *policy.Engine, store *audit.Store, logger *audit.Logger) *Server {
+	reg := tool.NewRegistry()
+	reg = reg.Register(tool.NewTerraformTool(cfg.Terraform.BinaryPath))
+	reg = reg.Register(tool.NewKubectlTool(tool.KubectlOpts{
+		BinaryPath: cfg.Kubectl.BinaryPath,
+		Context:    cfg.Kubectl.Context,
+		Namespace:  cfg.Kubectl.Namespace,
+		DryRunMode: cfg.Kubectl.DryRunMode,
+	}))
+
 	s := &Server{
 		cfg:          cfg,
 		policyEngine: policyEngine,
 		store:        store,
 		logger:       logger,
+		registry:     reg,
 	}
 
 	s.mcpServer = server.NewMCPServer(

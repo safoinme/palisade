@@ -1,167 +1,198 @@
 <p align="center">
   <h1 align="center">Palisade</h1>
   <p align="center">
-    <strong>A deterministic approval and policy layer between AI agents and Terraform apply.</strong>
+    <strong>Infrastructure safety guardrails for AI agents. V1 supports Terraform/OpenTofu and kubectl, with CLI + PATH shim as the primary path.</strong>
   </p>
   <p align="center">
-    <a href="https://github.com/palisade-dev/palisade/actions"><img src="https://img.shields.io/github/actions/workflow/status/palisade-dev/palisade/ci.yml?branch=main&style=flat-square" alt="CI"></a>
-    <a href="https://github.com/palisade-dev/palisade/releases"><img src="https://img.shields.io/github/v/release/palisade-dev/palisade?style=flat-square&color=blue" alt="Release"></a>
-    <a href="https://goreportcard.com/report/github.com/palisade-dev/palisade"><img src="https://goreportcard.com/badge/github.com/palisade-dev/palisade?style=flat-square" alt="Go Report Card"></a>
-    <img src="https://img.shields.io/badge/go-%3E%3D1.23-00ADD8?style=flat-square" alt="Go Version">
+    <a href="https://github.com/safoinme/palisade/actions"><img src="https://img.shields.io/github/actions/workflow/status/safoinme/palisade/ci.yml?branch=main&style=flat-square" alt="CI"></a>
+    <a href="https://github.com/safoinme/palisade/releases"><img src="https://img.shields.io/github/v/release/safoinme/palisade?style=flat-square&color=blue" alt="Release"></a>
+    <a href="https://goreportcard.com/report/github.com/safoinme/palisade"><img src="https://goreportcard.com/badge/github.com/safoinme/palisade?style=flat-square" alt="Go Report Card"></a>
+    <img src="https://img.shields.io/badge/go-%3E%3D1.25-00ADD8?style=flat-square" alt="Go Version">
     <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-brightgreen?style=flat-square" alt="License"></a>
   </p>
 </p>
 
 ---
 
+- **CLI + PATH shim first** — the recommended local enforcement path for agents
+- **Terraform/OpenTofu and kubectl** — first-class v1 support through the same pipeline
 - **Blast radius scoring** catches risky changes before they reach infrastructure
-- **OPA policies** block dangerous patterns — wildcard IAM, public S3, unencrypted databases
+- **24 OPA policies** block dangerous patterns across AWS, Azure, GCP, and Kubernetes
 - **Plan-hash-bound approval tokens** ensure what was reviewed is what gets applied
+- **MCP + GitHub Action** are secondary surfaces over the same core engine
 
-AI agents can write Terraform. Palisade makes sure they can't `terraform apply` a disaster.
-
-## See It In Action
-
-```
-$ palisade plan
-
-Risk Analysis
-  Blast Radius:       29.0/100 (MEDIUM)
-  Total Resources:    4
-  Changes:            ~1 update  -2 delete  !1 replace
-
-  RESOURCE                                           ACTION     RISK
-  aws_db_instance.primary                            delete     110.0
-  aws_db_instance.replica                            delete     110.0
-  aws_dynamodb_table.sessions                        replace    60.0
-  aws_security_group.web                             update     10.0
-
-Policy Results
-  [PASS] block-wildcard-iam (builtin)
-  [PASS] require-tags (builtin)
-  [PASS] require-encryption (builtin)
-  [REVIEW] block-database-deletion (builtin)
-       Deletion of database resource 'aws_db_instance.primary' requires approval
-       Deletion of database resource 'aws_db_instance.replica' requires approval
-  [REVIEW] block-security-group-widen (builtin)
-       Security group 'aws_security_group.web' allows ingress from 0.0.0.0/0
-
-Decision
-  Result:             REVIEW
-  - policy "block-database-deletion" requires approval
-  - policy "block-security-group-widen" requires approval
-
-Run `palisade approve <token>` to approve this operation.
-```
-
-The agent wanted to delete two databases and open a security group to the internet. Palisade stopped it cold.
+AI agents can write infrastructure code. Palisade makes sure destructive changes still pass through deterministic gates.
 
 ## Quick Start
 
 ```bash
 # Install
-brew install palisade-dev/tap/palisade
-# or: go install github.com/palisade-dev/palisade@latest
+go install github.com/safoinme/palisade/cmd/palisade@latest
 
-# Initialize in your Terraform project
-cd your-terraform-project
+# Initialize
+cd your-project
 palisade init
 
-# Analyze your first plan
-palisade plan
+# Terraform / OpenTofu
+palisade plan --dir ./terraform
 
-# Set up Claude Code integration (one command)
+# Kubectl
+palisade plan --tool kubectl --dir ./k8s-manifests
+
+# Set up agent integration
 palisade setup claude-code
 ```
+
+## V1 Scope
+
+- Supported in v1: Terraform/OpenTofu and kubectl
+- Primary launch surface: local CLI + PATH shim
+- Secondary surfaces: MCP and GitHub Action
+- Deferred from v1: generic CLI adapters, external plugin SDKs, agent-to-agent approvals, and auto-remediation
+
+See [docs/v1-scope.md](docs/v1-scope.md) for the concise scope statement.
 
 ## How It Works
 
 ```
-  terraform plan        blast radius         OPA/Rego            approve /          audit log
-  JSON output           scoring              policies            reject             (hash-chain)
+  intercept          plan              analyze           decide            execute           audit
+  (hook/shim)     (tf/kubectl)      (blast radius)    (OPA policies)    (apply)          (hash-chain)
 
-┌─────────────┐    ┌─────────────┐    ┌─────────────┐    ┌─────────────┐    ┌─────────────┐
-│  INTERCEPT  │───▶│   ANALYZE   │───▶│   DECIDE    │───▶│   EXECUTE   │───▶│    AUDIT    │
-└─────────────┘    └─────────────┘    └─────────────┘    └─────────────┘    └─────────────┘
-       │                  │                  │                  │                  │
-  Parse plan         Score 0-100        ALLOW / REVIEW     Apply with         Tamper-evident
-  from agent         per resource        / BLOCK           bound token        JSONL log
+┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐  ┌─────────────┐
+│  INTERCEPT  │─▶│    PLAN     │─▶│   ANALYZE   │─▶│   DECIDE    │─▶│   EXECUTE   │─▶│    AUDIT    │
+└─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘  └─────────────┘
+       │                │                │                │                │                │
+  Parse command    Tool-agnostic    Score 0-100       ALLOW / REVIEW   Apply with        Tamper-evident
+  from agent       plan output      per resource       / BLOCK         bound token       JSONL log
 ```
 
-Every `terraform apply` flows through five stages. No exceptions — not even for the agent that wrote the code.
+Every supported infrastructure change flows through six stages. No exceptions.
 
 ## Agent Integration
+
+The recommended local setup is CLI plus PATH shim. Claude Code hooks and MCP are supported compatibility surfaces, and GitHub Action provides CI visibility.
 
 ### Claude Code
 
 ```bash
-palisade setup claude-code
+palisade setup claude-code --install
 ```
 
-Installs a **PreToolUse hook** that intercepts `terraform` commands, an **MCP server** for tool-based interaction, and a **SKILL.md** that teaches the agent the safe workflow.
+Writes a Claude Code `PreToolUse` command hook that runs `palisade hook claude-code` before Bash tool calls, so destructive `terraform`, `tofu`, and `kubectl` commands are denied or rewritten before execution.
 
 ### OpenAI Codex CLI
 
 ```bash
-palisade setup codex
+palisade setup codex --install
+export PATH="$(pwd)/.palisade/bin:$PATH"
 ```
 
-Generates MCP server config and an exec policy that blocks direct `terraform apply`.
+Registers Palisade as a Codex MCP server and installs local `terraform`/`tofu`/`kubectl` shims. Launch Codex with the shim directory prepended to `PATH` so direct shell calls are intercepted.
 
-### Any MCP-Compatible Agent
+### MCP Server (Secondary)
 
 ```bash
 palisade serve --mcp
 ```
 
-Starts a stdio-based MCP server exposing all six Palisade tools. Works with any agent that supports the [Model Context Protocol](https://modelcontextprotocol.io).
+Starts a stdio-based MCP server with 8 tools.
 
-## Built-in Policies
+### GitHub Action
 
+```yaml
+- uses: safoinme/palisade@v0.1.0
+  with:
+    working-dir: terraform/
+```
+
+Posts a PR comment with risk analysis, labels the PR, and fails on BLOCK decisions. See [docs/github-action.md](docs/github-action.md).
+
+## Built-in Policies (24)
+
+### AWS Policies
 | Policy | Level | Description |
 |--------|-------|-------------|
-| `block_wildcard_iam` | **Block** | Prevents IAM policies with `Action: "*"` or `Principal: "*"` |
-| `block_public_s3` | **Block** | Prevents S3 buckets with public ACLs |
-| `require_encryption` | **Warn** | Flags unencrypted S3 buckets, RDS instances, and EBS volumes |
-| `require_tags` | **Warn** | Flags resources missing required tags (configurable) |
-| `require_naming_convention` | **Warn** | Flags resources not following `snake_case` naming |
-| `warn_cost_spike` | **Warn** | Flags plans modifying more than 10 resources |
-| `block_database_deletion` | **Approve** | Requires approval before deleting any database resource |
-| `block_vpc_deletion` | **Approve** | Requires approval before deleting VPCs or subnets |
-| `block_security_group_widen` | **Approve** | Requires approval for `0.0.0.0/0` ingress rules |
-| `limit_change_count` | **Approve** | Requires approval when change count exceeds threshold |
+| `block_wildcard_iam` | Block | IAM policies with `Action: "*"` or `Principal: "*"` |
+| `block_public_s3` | Block | S3 buckets with public ACLs |
+| `require_encryption` | Warn | Unencrypted S3, RDS, EBS |
+| `require_tags` | Warn | Missing required tags |
+| `require_naming_convention` | Warn | Non-snake_case names |
+| `warn_cost_spike` | Warn | Plans modifying 10+ resources |
+| `block_database_deletion` | Approve | RDS/DynamoDB deletions |
+| `block_vpc_deletion` | Approve | VPC/subnet deletions |
+| `block_security_group_widen` | Approve | 0.0.0.0/0 ingress |
+| `limit_change_count` | Approve | High change count |
 
-## MCP Tools
+### Azure Policies
+| Policy | Level | Description |
+|--------|-------|-------------|
+| `block_public_azure_storage` | Block | Storage with public blob access |
+| `block_azure_wildcard_role` | Block | Owner/Contributor on subscription |
+| `block_azure_sql_deletion` | Approve | Azure SQL/CosmosDB/PostgreSQL deletions |
+| `require_azure_https` | Warn | Resources missing HTTPS |
+
+### GCP Policies
+| Policy | Level | Description |
+|--------|-------|-------------|
+| `block_public_gcs_bucket` | Block | Public GCS bucket IAM |
+| `block_gcp_default_sa` | Block | Compute using default service account |
+| `block_gcp_cloudsql_deletion` | Approve | Cloud SQL deletions |
+| `require_gcp_labels` | Warn | Missing GCP labels |
+
+### Kubernetes Policies
+| Policy | Level | Description |
+|--------|-------|-------------|
+| `block_cluster_admin_binding` | Block | ClusterRoleBindings to cluster-admin |
+| `block_privileged_containers` | Block | Privileged containers |
+| `block_namespace_deletion` | Approve | Namespace deletions |
+| `block_statefulset_deletion` | Approve | StatefulSet deletions |
+| `require_resource_limits` | Warn | Containers without CPU/memory limits |
+| `require_pod_disruption_budget` | Warn | Deployments without PDB |
+
+## MCP Tools (8)
 
 | Tool | Type | Description |
 |------|------|-------------|
-| `terraform_plan` | read | Run plan, analyze blast radius, evaluate policies, produce decision |
-| `terraform_apply` | write | Apply a previously planned operation (requires approval token) |
-| `blast_radius` | read | Compute blast radius score from a plan JSON file |
-| `check_policy` | read | Evaluate OPA policies against a plan JSON file |
-| `state_list` | read | List resources tracked in Terraform state |
-| `approve_operation` | write | Generate an approval token for a pending operation |
+| `terraform_plan` | read | Run Terraform plan + full analysis pipeline |
+| `terraform_apply` | write | Apply approved Terraform operation |
+| `kubectl_plan` | read | Run kubectl dry-run + full analysis pipeline |
+| `kubectl_apply` | write | Apply approved kubectl operation |
+| `blast_radius` | read | Compute blast radius from plan JSON |
+| `check_policy` | read | Evaluate OPA policies against plan |
+| `state_list` | read | List resources in Terraform state |
+| `approve_operation` | write | Generate approval token |
 
 ## Configuration
 
-Create `.palisade.yaml` in your project root:
-
 ```yaml
+# .palisade.yaml
 version: "1"
 
-blast_radius:
-  auto_approve_below: 25      # Score < 25 → auto-approved
-  require_review_above: 50    # Score >= 50 → requires human review
+terraform:
+  binary_path: terraform  # or "tofu" for OpenTofu
+  enabled: true
+
+kubectl:
+  enabled: true
+  binary_path: kubectl
+  dry_run_mode: server
   resource_weights:
-    aws_db_instance: 20.0     # Database changes are 20x more impactful
+    Namespace: 8.0
+    StatefulSet: 5.0
+    Deployment: 3.0
+
+blast_radius:
+  auto_approve_below: 25
+  require_review_above: 50
+  resource_weights:
+    aws_db_instance: 20.0
     aws_iam_policy: 5.0
-    aws_vpc: 10.0
 
 policies:
   builtin:
     - no_wildcard_iam
     - require_tags
-    - block_database_deletion
+  custom_rego_dir: ./policies
   required_tags:
     - Environment
     - Team
@@ -170,78 +201,40 @@ approval:
   token_ttl: 1h
   require_for_workspaces:
     - production
-  auto_approve_workspaces:
-    - dev
 ```
-
-See [`.palisade.yaml.example`](.palisade.yaml.example) for the full reference with all options documented.
 
 ## Custom Policies
 
-Write policies in [Rego](https://www.openpolicyagent.org/docs/latest/policy-language/) and drop them in your policies directory:
-
 ```rego
 package palisade.terraform
-
 import rego.v1
 
-# Block public databases — custom policy
 deny contains msg if {
     some rc in input.resource_changes
-    rc.type in {"aws_db_instance", "aws_rds_cluster"}
-    rc.change.actions[_] in ["create", "update"]
+    rc.type == "aws_db_instance"
     rc.change.after.publicly_accessible
     msg := sprintf("Database '%s' is publicly accessible", [rc.address])
 }
 ```
 
-Three rule heads control enforcement:
-- **`deny`** — hard block, plan cannot proceed
-- **`approve`** — requires human approval before apply
-- **`warn`** — informational, does not block
+Rule heads: `deny` (hard block), `approve` (requires approval), `warn` (informational).
 
-```yaml
-# .palisade.yaml
-policies:
-  custom_rego_dir: ./policies
-```
+## Comparison
 
-## Architecture
-
-```
-cmd/palisade/          CLI (cobra)       plan, approve, apply, audit, setup, serve
-pkg/intercept/         Intercept         Parse plans, hook into agent tool calls, PATH shim
-pkg/analyze/           Analyze           Blast radius scoring, resource risk breakdown
-pkg/policy/            Policy            OPA/Rego engine, built-in + custom policy loading
-pkg/decide/            Decide            ALLOW / REVIEW / BLOCK decision logic
-pkg/execute/           Execute           Guarded terraform apply with state snapshots
-pkg/audit/             Audit             Hash-chained JSONL log, token management
-pkg/mcp/               MCP Server        Model Context Protocol tools and handlers
-pkg/models/            Models            Operations, policies, blast radius, audit entries
-internal/config/       Config            YAML loader, validation, defaults
-```
-
-## Security Model
-
-| Tier | Environment | Trust Boundary | Key Property |
-|------|-------------|----------------|--------------|
-| **Desktop** | Developer laptop | Same-user process | Hooks + MCP prevent accidental applies |
-| **Controlled Runner** | CI/CD pipeline | Separate approval step | Plan hash binds review to exact changeset |
-| **Brokered Execution** | Production | Dedicated approval service | Token TTL + hash chain = tamper-evident audit trail |
-
-The plan hash is a SHA-256 digest of the full Terraform plan JSON. An approval token is bound to this hash — if the plan changes after review, the token is invalid.
-
-## Roadmap
-
-- **v0.1** — Terraform analysis, OPA policies, blast radius, MCP server, Claude Code + Codex integration
-- **v0.2** — `kubectl` support (Kubernetes manifest analysis)
-- **v0.3** — Pulumi support
-- **Commercial** — SaaS control plane, team-based approval workflows, SSO
+| Feature | Palisade | OPA/Conftest | Sentinel | Spacelift |
+|---------|----------|-------------|----------|-----------|
+| Multi-tool (TF + kubectl) | Yes | Partial | No | No |
+| Blast radius scoring | Yes | No | No | Yes |
+| Agent integration (MCP) | Yes | No | No | No |
+| Approval tokens | Yes | No | Yes | Yes |
+| Hash-chained audit | Yes | No | No | No |
+| GitHub Action | Yes | Community | No | Yes |
+| Open source | Apache 2.0 | Apache 2.0 | Commercial | Commercial |
 
 ## Contributing
 
-We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
+See [CONTRIBUTING.md](CONTRIBUTING.md) for guidelines.
 
 ## License
 
-Apache 2.0 — see [LICENSE](LICENSE) for details.
+Apache 2.0 -- see [LICENSE](LICENSE).

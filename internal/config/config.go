@@ -34,12 +34,23 @@ func (d Duration) MarshalYAML() (interface{}, error) {
 type Config struct {
 	Version     string           `yaml:"version"`
 	Terraform   TerraformConfig  `yaml:"terraform"`
+	Kubectl     KubectlConfig    `yaml:"kubectl"`
 	BlastRadius BlastRadiusConfig `yaml:"blast_radius"`
 	Policies    PoliciesConfig   `yaml:"policies"`
 	Approval    ApprovalConfig   `yaml:"approval"`
 	Agents      AgentsConfig     `yaml:"agents"`
 	Audit       AuditConfig      `yaml:"audit"`
 	Server      ServerConfig     `yaml:"server"`
+}
+
+// KubectlConfig holds configuration for kubectl integration.
+type KubectlConfig struct {
+	Enabled         bool               `yaml:"enabled"`
+	BinaryPath      string             `yaml:"binary_path"`
+	Context         string             `yaml:"context"`
+	Namespace       string             `yaml:"namespace"`
+	DryRunMode      string             `yaml:"dry_run_mode"`
+	ResourceWeights map[string]float64 `yaml:"resource_weights"`
 }
 
 type TerraformConfig struct {

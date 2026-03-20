@@ -3,8 +3,8 @@ package decide
 import (
 	"testing"
 
-	"github.com/palisade-dev/palisade/internal/config"
-	"github.com/palisade-dev/palisade/pkg/models"
+	"github.com/safoinme/palisade/internal/config"
+	"github.com/safoinme/palisade/pkg/models"
 )
 
 func defaultBlastCfg() *config.BlastRadiusConfig {

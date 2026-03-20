@@ -1,4 +1,4 @@
-module github.com/palisade-dev/palisade
+module github.com/safoinme/palisade
 
 go 1.25.0
 

@@ -1,6 +1,6 @@
 # Architecture Overview
 
-This document describes Palisade's internal architecture, component design, data flow, and integration mechanisms.
+This document describes Palisade's internal architecture, component design, data flow, trust boundaries, and integration mechanisms.
 
 ---
 
@@ -12,6 +12,7 @@ This document describes Palisade's internal architecture, component design, data
 - [Blast Radius Scoring Algorithm](#blast-radius-scoring-algorithm)
 - [Decision Engine](#decision-engine)
 - [Integration Mechanisms](#integration-mechanisms)
+- [Trust Boundaries and Protection States](#trust-boundaries-and-protection-states)
 - [Storage Layout](#storage-layout)
 - [Deployment Tiers](#deployment-tiers)
 - [Key Design Decisions](#key-design-decisions)
@@ -22,7 +23,7 @@ This document describes Palisade's internal architecture, component design, data
 
 ```
 ┌──────────────┐     ┌──────────────┐     ┌──────────────────────┐
-│  AI Agent    │────▸│  Palisade    │────▸│  Terraform CLI       │
+│  AI Agent    │────▸│  Palisade    │────▸│  Infrastructure CLI   │
 │ (Claude Code,│     │              │     │                      │
 │  Codex, etc.)│◂────│  Analyze,    │◂────│  plan, show, apply,  │
 │              │     │  Gate,       │     │  state               │
@@ -36,23 +37,25 @@ This document describes Palisade's internal architecture, component design, data
                                           └──────────────────────┘
 ```
 
-Palisade sits between AI agents and Terraform, intercepting and analyzing changes before they reach infrastructure.
+Palisade sits between AI agents and infrastructure tools, intercepting and analyzing changes before they reach infrastructure. In v1 the supported tools are Terraform/OpenTofu and kubectl, and the primary local path is CLI + PATH shim.
 
 ---
 
 ## Component Architecture
 
-Palisade is organized into 9 packages:
+Palisade is organized into 10 packages:
 
 | Package | Path | Responsibility |
 |---|---|---|
 | **cmd/palisade** | `cmd/palisade/` | CLI entry point (cobra commands), terminal output |
 | **config** | `internal/config/` | Configuration loading, layering, validation, defaults |
+| **tool** | `pkg/tool/` | Supported infrastructure tool adapters and normalized plan contract |
 | **models** | `pkg/models/` | Data structures: Operation, BlastRadius, Policy, Approval, Audit, Outcome |
-| **analyze** | `pkg/analyze/` | Terraform plan parsing, blast radius computation |
+| **analyze** | `pkg/analyze/` | Normalized plan parsing and blast radius computation |
 | **policy** | `pkg/policy/` | OPA/Rego policy engine (embedded) |
 | **decide** | `pkg/decide/` | Decision engine (ALLOW/REVIEW/BLOCK) |
 | **audit** | `pkg/audit/` | Approval token generation/verification, audit logging, operation store |
+| **intercept** | `pkg/intercept/` | Hook and PATH shim generation plus command parsing |
 | **mcp** | `pkg/mcp/` | MCP server, tool definitions, request handlers |
 
 ### Dependency Graph
@@ -60,6 +63,7 @@ Palisade is organized into 9 packages:
 ```
 cmd/palisade
   ├── internal/config
+  ├── pkg/tool
   ├── pkg/analyze
   ├── pkg/policy
   ├── pkg/decide
@@ -68,11 +72,15 @@ cmd/palisade
 
 pkg/mcp
   ├── internal/config
+  ├── pkg/tool
   ├── pkg/analyze
   ├── pkg/policy
   ├── pkg/decide
   ├── pkg/audit
   └── pkg/models
+
+pkg/intercept
+  └── pkg/tool
 
 pkg/decide
   ├── internal/config
@@ -86,6 +94,9 @@ pkg/analyze
 
 pkg/audit
   └── pkg/models
+
+pkg/tool
+  └── pkg/models
 ```
 
 `pkg/models` is the leaf dependency, containing pure data structures with no external package dependencies (other than stdlib).
@@ -94,11 +105,11 @@ pkg/audit
 
 ## Data Flow
 
-Every Terraform operation follows the **Plan → Analyze → Decide → Execute → Audit** pipeline:
+Every supported infrastructure operation follows the **Intercept → Plan/Dry-Run → Normalize → Analyze → Decide → Execute → Audit** pipeline:
 
 ```
 ┌─────────┐    ┌─────────┐    ┌─────────┐    ┌─────────┐    ┌─────────┐
-│  PLAN   │───▸│ ANALYZE │───▸│ DECIDE  │───▸│ EXECUTE │───▸│  AUDIT  │
+│  PLAN   │───▸│ NORMALIZE│───▸│ ANALYZE │───▸│ DECIDE  │───▸│ EXECUTE │───▸│  AUDIT  │
 │         │    │         │    │         │    │         │    │         │
 │ tf plan │    │ Blast   │    │ ALLOW / │    │ Approve │    │ Log     │
 │ tf show │    │ Radius  │    │ REVIEW /│    │ Apply   │    │ Entry   │
@@ -109,34 +120,38 @@ Every Terraform operation follows the **Plan → Analyze → Decide → Execute 
 
 ### Detailed Step-by-Step
 
-1. **Plan**: Execute `terraform plan -out=tfplan`, then `terraform show -json tfplan` to get plan JSON.
+1. **Intercept**: CLI, PATH shim, MCP, or CI entrypoint resolves the supported tool and operation.
 
-2. **Hash**: Compute SHA-256 of the plan JSON. This hash binds the approval token to the exact plan.
+2. **Plan/Dry-run**: Terraform/OpenTofu executes `plan -out=tfplan`, then `show -json tfplan`; kubectl executes a dry-run that produces structured output.
 
-3. **Analyze - Blast Radius**: Parse the plan JSON into `TerraformPlan` struct, compute per-resource risk scores, aggregate into a 0-100 blast radius score, classify as LOW/MEDIUM/HIGH.
+3. **Hash**: Compute SHA-256 of the plan JSON. This hash binds the approval token to the exact plan.
 
-4. **Analyze - Policy**: Load all builtin and custom Rego policies. For each policy, evaluate `deny`, `approve`, and `warn` rule sets against the plan JSON. Produce `PolicyReport` per policy.
+4. **Normalize**: Parse the tool output into a `NormalizedPlan` so analysis is tool-agnostic.
 
-5. **Decide**: The decision engine combines blast radius score, policy results, blast radius thresholds, and workspace overrides to produce one of ALLOW, REVIEW, or BLOCK.
+5. **Analyze - Blast Radius**: Compute per-resource risk scores from the normalized plan, aggregate into a 0-100 blast radius score, classify as LOW/MEDIUM/HIGH.
 
-6. **Execute (conditional)**:
+6. **Analyze - Policy**: Load all builtin and custom Rego policies. For each policy, evaluate `deny`, `approve`, and `warn` rule sets against the common policy envelope. Produce `PolicyReport` per policy.
+
+7. **Decide**: The decision engine combines blast radius score, policy results, blast radius thresholds, and workspace overrides to produce one of ALLOW, REVIEW, or BLOCK.
+
+8. **Execute (conditional)**:
    - **ALLOW**: Can proceed directly to apply
    - **REVIEW**: Must obtain approval token first
    - **BLOCK**: Cannot proceed
 
-7. **Apply**: Snapshot state (if enabled), run `terraform apply`, capture outcome (success/failed/partial).
+9. **Apply**: Snapshot state (if enabled), run the selected tool's apply path, capture outcome (success/failed/partial).
 
-8. **Audit**: Log each event with hash-chained entries.
+10. **Audit**: Log each event with hash-chained entries.
 
 ---
 
 ## Blast Radius Scoring Algorithm
 
-The blast radius score quantifies the potential impact of a Terraform plan. Implementation: `pkg/analyze/blast_radius.go`.
+The blast radius score quantifies the potential impact of a normalized infrastructure plan. Implementation: `pkg/analyze/blast_radius.go`.
 
 ### Action Weights
 
-Each Terraform action has a base weight reflecting its risk:
+Each normalized action has a base weight reflecting its risk:
 
 | Action | Weight | Rationale |
 |---|---|---|
@@ -151,7 +166,7 @@ Each Terraform action has a base weight reflecting its risk:
 
 ### Resource Weights
 
-Resource type weights are configurable via `blast_radius.resource_weights`. Default weight for unlisted types is `1.0`. Higher weights for critical resources (databases, IAM, VPCs) amplify their contribution to the score.
+Resource type weights are configurable via `blast_radius.resource_weights`. Default weight for unlisted types is `1.0`. Higher weights for critical resources (databases, IAM, VPCs, cluster-scoped Kubernetes objects) amplify their contribution to the score.
 
 ### Dependency Bonus
 
@@ -161,7 +176,7 @@ When multiple resources of the same type are changed, a dependency bonus increas
 dependency_bonus = 0.1 * (same_type_count - 1)
 ```
 
-This reflects that changing many resources of the same type (e.g., 10 security groups) indicates correlated risk.
+This reflects that changing many resources of the same type (e.g., 10 security groups or multiple StatefulSets) indicates correlated risk.
 
 ### Formula
 
@@ -220,19 +235,45 @@ Palisade supports four integration mechanisms:
 
 ### 1. CLI Direct
 
-Agents call `palisade plan`, `palisade approve`, `palisade apply` as shell commands.
+Agents call `palisade plan`, `palisade approve`, and `palisade apply` as shell commands. This is the primary local workflow when paired with the PATH shim.
 
 ### 2. MCP Server
 
-The MCP server (`pkg/mcp/`) exposes 6 tools via the Model Context Protocol. Agents connect via stdio or HTTP. See [MCP Integration](mcp-integration.md).
+The MCP server (`pkg/mcp/`) exposes 8 tools via the Model Context Protocol. Agents connect via stdio or HTTP. See [MCP Integration](mcp-integration.md). This is a secondary integration surface over the same core engine.
 
 ### 3. Claude Code Hooks
 
-Palisade can be configured as a `PreToolUse` hook for Claude Code, intercepting Bash tool calls. See [CLI Reference - setup claude-code](cli-reference.md#palisade-setup).
+Palisade can be configured as a `PreToolUse` hook for Claude Code, intercepting Bash tool calls that run Terraform/OpenTofu or kubectl. See [CLI Reference - setup claude-code](cli-reference.md#palisade-setup).
 
 ### 4. PATH Shim
 
-When `agents.universal.path_shim` is enabled, Palisade can install a shim in `$PATH` that intercepts raw `terraform` calls from any agent, transparently routing them through Palisade's analysis pipeline.
+When the PATH shim is enabled, Palisade can install a shim in `$PATH` that intercepts raw `terraform`, `tofu`, and `kubectl` calls from any agent, routing them through Palisade's analysis pipeline. This is the strongest local protection mode in v1.
+
+---
+
+## Trust Boundaries and Protection States
+
+Palisade makes a clear distinction between interception and enforcement.
+
+### What Palisade Can Guarantee
+
+- A reviewed plan must match the approval token's plan hash before apply.
+- A changed policy bundle invalidates approval.
+- Dangerous operations routed through Palisade can be blocked, reviewed, or allowed deterministically.
+
+### What Palisade Cannot Guarantee in V1
+
+- Direct execution of the real `terraform`, `tofu`, or `kubectl` binary outside the shim.
+- Arbitrary shell obfuscation if the environment is not locked down.
+- Enforcement across unsupported tools.
+
+### Protection States
+
+- `protected`: the PATH shim or a managed entrypoint is active.
+- `partially_protected`: MCP or hook-based routing is active without shell interception.
+- `unprotected`: the agent can reach the underlying binaries directly.
+
+The recommended launch path is `protected`; hooks and MCP are compatibility surfaces.
 
 ---
 
@@ -246,7 +287,7 @@ All Palisade state is stored locally under `.palisade/`:
 ├── operations/
 │   └── op_a1B2c3D4/
 │       ├── operation.json         # Operation record (status, decision, etc.)
-│       ├── plan.json              # Terraform plan JSON
+│       ├── plan.json              # Raw plan or dry-run JSON
 │       ├── approval.json          # Approval token
 │       └── outcome.json           # Apply outcome
 └── snapshots/
@@ -260,7 +301,7 @@ The `audit.Store` (`pkg/audit/store.go`) manages file-based persistence:
 | Method | File | Description |
 |---|---|---|
 | `SaveOperation` / `LoadOperation` | `operation.json` | Full operation record |
-| `SavePlanJSON` / `LoadPlanJSON` | `plan.json` | Terraform plan JSON |
+| `SavePlanJSON` / `LoadPlanJSON` | `plan.json` | Raw plan or dry-run JSON |
 | `SaveApproval` / `LoadApproval` | `approval.json` | Approval token |
 | `SaveOutcome` | `outcome.json` | Apply outcome |
 | `SaveStateSnapshot` | `snapshots/<op_id>.tfstate` | Pre-apply state |
@@ -271,12 +312,13 @@ The `audit.Store` (`pkg/audit/store.go`) manages file-based persistence:
 
 Palisade supports progressive deployment complexity:
 
-### Tier 1: CLI Only
+### Tier 1: CLI + PATH Shim
 
 - Single binary, no daemon
 - `palisade plan` / `approve` / `apply` as shell commands
+- PATH shim installed in front of Terraform/OpenTofu and kubectl
 - Local file storage
-- Suitable for individual developers
+- Suitable for individual developers and small teams
 
 ### Tier 2: MCP Server
 
@@ -317,6 +359,14 @@ Approval tokens are cryptographically bound to the specific plan they approve vi
 - Policy bundle hash (SHA-256 of all policy content)
 - Workspace
 - HMAC signature
+
+### Single Tool Seam
+
+The only v1 extension seam is `tool.Tool`. New supported tools should implement that interface and produce a validated `NormalizedPlan`.
+
+### Deferred Items
+
+Generic YAML adapters, an external plugin protocol, agent-to-agent approvals, and auto-remediation are intentionally deferred until after v1.
 
 This prevents approval token reuse across different plans or after policy changes. See [Approval Workflow](approval-workflow.md).
 

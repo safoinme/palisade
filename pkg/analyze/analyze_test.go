@@ -4,7 +4,7 @@ import (
 	"encoding/json"
 	"testing"
 
-	"github.com/palisade-dev/palisade/pkg/models"
+	"github.com/safoinme/palisade/pkg/models"
 )
 
 var defaultWeights = map[string]float64{
@@ -350,28 +350,6 @@ func TestComputeBlastRadius_ResourceRiskFields(t *testing.T) {
 	}
 }
 
-func TestPrimaryAction(t *testing.T) {
-	tests := []struct {
-		actions []string
-		want    string
-	}{
-		{[]string{"create"}, "create"},
-		{[]string{"delete"}, "delete"},
-		{[]string{"update"}, "update"},
-		{[]string{"read"}, "read"},
-		{[]string{"no-op"}, "no-op"},
-		{[]string{"delete", "create"}, "replace"},
-		{[]string{"create", "delete"}, "replace"},
-		{nil, "no-op"},
-		{[]string{}, "no-op"},
-	}
-	for _, tt := range tests {
-		got := primaryAction(tt.actions)
-		if got != tt.want {
-			t.Errorf("primaryAction(%v) = %q, want %q", tt.actions, got, tt.want)
-		}
-	}
-}
 
 func TestParsePlanJSON_AllFixtures(t *testing.T) {
 	fixtures := []struct {

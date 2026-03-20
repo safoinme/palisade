@@ -3,11 +3,12 @@ package execute
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
-	"github.com/palisade-dev/palisade/pkg/audit"
-	"github.com/palisade-dev/palisade/pkg/models"
+	"github.com/safoinme/palisade/pkg/audit"
+	"github.com/safoinme/palisade/pkg/models"
 )
 
 func TestStripDangerousFlags(t *testing.T) {
@@ -156,7 +157,7 @@ func TestApplyRejectsWithoutValidToken(t *testing.T) {
 
 	executor := NewExecutor("terraform", store, logger)
 
-	op := models.NewOperation(tmpDir, "default")
+	op := models.NewOperation("terraform", tmpDir, "default")
 	op.PlanHash = "abc123"
 	op.Status = models.OperationStatusApproved
 
@@ -196,7 +197,7 @@ func TestApplyRejectsExpiredToken(t *testing.T) {
 
 	executor := NewExecutor("terraform", store, logger)
 
-	op := models.NewOperation(tmpDir, "default")
+	op := models.NewOperation("terraform", tmpDir, "default")
 	op.PlanHash = "abc123"
 	op.Status = models.OperationStatusApproved
 
@@ -208,6 +209,58 @@ func TestApplyRejectsExpiredToken(t *testing.T) {
 	_, err = executor.Apply(op, token, []byte("test-key"), "")
 	if err == nil {
 		t.Fatal("expected error for expired token")
+	}
+}
+
+func TestApplyRejectsWorkspaceMismatch(t *testing.T) {
+	executor, op, token, signingKey := newApplyFixture(t)
+
+	op.Workspace = "staging"
+
+	_, err := executor.Apply(op, token, signingKey, token.PolicyBundleHash)
+	if err == nil {
+		t.Fatal("expected error for workspace mismatch")
+	}
+	if !strings.Contains(err.Error(), "workspace") {
+		t.Fatalf("expected workspace mismatch error, got %v", err)
+	}
+}
+
+func TestApplyRejectsPolicyBundleMismatch(t *testing.T) {
+	executor, op, token, signingKey := newApplyFixture(t)
+
+	_, err := executor.Apply(op, token, signingKey, "different-bundle")
+	if err == nil {
+		t.Fatal("expected error for policy bundle mismatch")
+	}
+	if !strings.Contains(err.Error(), "policy bundle") {
+		t.Fatalf("expected policy bundle mismatch error, got %v", err)
+	}
+}
+
+func TestApplyRejectsInvalidSignature(t *testing.T) {
+	executor, op, token, _ := newApplyFixture(t)
+
+	_, err := executor.Apply(op, token, []byte("wrong-signing-key-32bytes-long!!"), token.PolicyBundleHash)
+	if err == nil {
+		t.Fatal("expected error for invalid signature")
+	}
+	if !strings.Contains(err.Error(), "signature") {
+		t.Fatalf("expected signature error, got %v", err)
+	}
+}
+
+func TestApplyRejectsStaleOperationState(t *testing.T) {
+	executor, op, token, signingKey := newApplyFixture(t)
+
+	op.Status = models.OperationStatusPendingPlan
+
+	_, err := executor.Apply(op, token, signingKey, token.PolicyBundleHash)
+	if err == nil {
+		t.Fatal("expected error for stale operation state")
+	}
+	if !strings.Contains(err.Error(), "transition to applying") && !strings.Contains(err.Error(), "invalid state transition") {
+		t.Fatalf("expected stale state transition error, got %v", err)
 	}
 }
 
@@ -231,11 +284,11 @@ func TestSnapshotPathGeneration(t *testing.T) {
 
 func TestParseApplyOutput(t *testing.T) {
 	tests := []struct {
-		name              string
-		output            string
-		wantAdded         int
-		wantChanged       int
-		wantDestroyed     int
+		name          string
+		output        string
+		wantAdded     int
+		wantChanged   int
+		wantDestroyed int
 	}{
 		{
 			name:          "standard output",
@@ -274,4 +327,36 @@ func TestParseApplyOutput(t *testing.T) {
 			}
 		})
 	}
+}
+
+func newApplyFixture(t *testing.T) (*Executor, *models.Operation, *models.ApprovalToken, []byte) {
+	t.Helper()
+
+	tmpDir := t.TempDir()
+
+	store, err := audit.NewStore(tmpDir)
+	if err != nil {
+		t.Fatalf("new store: %v", err)
+	}
+
+	logPath := filepath.Join(tmpDir, "audit.jsonl")
+	logger, err := audit.NewLogger(logPath)
+	if err != nil {
+		t.Fatalf("new logger: %v", err)
+	}
+
+	executor := NewExecutor("terraform", store, logger)
+
+	op := models.NewOperation("terraform", tmpDir, "default")
+	op.PlanHash = "abc123"
+	op.Status = models.OperationStatusApproved
+
+	signingKey := []byte("test-signing-key-32bytes-long!!!")
+	token := models.NewApprovalToken(op.ID, op.PlanHash, op.Workspace, "")
+	token.PolicyBundleHash = "bundle-1"
+	token.ExpiresAt = time.Now().Add(1 * time.Hour)
+	token.Approver = "admin@example.com"
+	token.Sign(signingKey)
+
+	return executor, op, token, signingKey
 }

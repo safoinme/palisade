@@ -1,8 +1,8 @@
 # Getting Started with Palisade
 
-Palisade is an infrastructure change guardian for AI agents. It analyzes, gates, and audits Terraform changes using blast radius scoring and policy-as-code evaluation.
+Palisade is an infrastructure change guardian for AI agents. It analyzes, gates, and audits Terraform/OpenTofu and kubectl changes using blast radius scoring and policy-as-code evaluation.
 
-This guide walks you through installation, initial setup, and your first guarded Terraform plan.
+This guide walks you through installation, initial setup, and your first guarded infrastructure plan.
 
 ---
 
@@ -23,10 +23,11 @@ This guide walks you through installation, initial setup, and your first guarded
 | Requirement | Version | Notes |
 |---|---|---|
 | **Go** | 1.23+ | Required for `go install` method |
-| **Terraform** | 1.5+ | Or OpenTofu (set `terraform.binary_path: tofu`) |
+| **Terraform / OpenTofu** | 1.5+ | Or OpenTofu (set `terraform.binary_path: tofu`) |
+| **kubectl** | Current | Required for Kubernetes manifests |
 | **OS** | macOS, Linux | darwin/amd64, darwin/arm64, linux/amd64 |
 
-Terraform must be initialized (`terraform init`) in the working directory before Palisade can run plans.
+Terraform/OpenTofu projects must be initialized (`terraform init`) in the working directory before Palisade can run plans. kubectl workflows need valid manifests in the target directory.
 
 ---
 
@@ -41,19 +42,19 @@ brew install palisade-dev/tap/palisade
 ### Go Install
 
 ```bash
-go install github.com/palisade-dev/palisade/cmd/palisade@latest
+go install github.com/safoinme/palisade/cmd/palisade@latest
 ```
 
 ### Docker
 
 ```bash
-docker pull ghcr.io/palisade-dev/palisade:latest
-docker run --rm -v $(pwd):/workspace ghcr.io/palisade-dev/palisade plan --dir /workspace
+docker pull ghcr.io/safoinme/palisade:latest
+docker run --rm -v $(pwd):/workspace ghcr.io/safoinme/palisade plan --dir /workspace
 ```
 
 ### Binary Download
 
-Download pre-built binaries from the [GitHub Releases](https://github.com/palisade-dev/palisade/releases) page. Extract and place `palisade` in your `$PATH`.
+Download pre-built binaries from the [GitHub Releases](https://github.com/safoinme/palisade/releases) page. Extract and place `palisade` in your `$PATH`.
 
 ### Verify Installation
 
@@ -70,13 +71,13 @@ Usage:
   palisade [command]
 
 Available Commands:
-  plan        Run terraform plan with blast radius analysis and policy evaluation
+  plan        Run infrastructure plan with blast radius analysis and policy evaluation
   approve     Approve a pending operation
   apply       Apply an approved operation
   policy      Manage and test policies
   audit       Display audit log entries
-  status      Show Palisade daemon status and pending approvals
-  serve       Start the Palisade HTTP server
+  status      Show Palisade server status
+  serve       Start the Palisade HTTP or MCP server
   setup       Generate integration configuration for AI agents
   init        Initialize Palisade in the current directory
 ```
@@ -85,10 +86,10 @@ Available Commands:
 
 ## First-Time Setup
 
-Initialize Palisade in your Terraform project root:
+Initialize Palisade in your infrastructure repository:
 
 ```bash
-cd /path/to/your/terraform/project
+cd /path/to/your/repo
 palisade init
 ```
 
@@ -98,7 +99,7 @@ This creates:
 .palisade.yaml           # Project configuration file
 .palisade/               # Palisade data directory
   operations/            # Stored operation records
-  snapshots/             # Terraform state snapshots
+  snapshots/             # State snapshots
 ```
 
 The generated `.palisade.yaml` contains sensible defaults. See the [Configuration Reference](configuration.md) for all options.
@@ -117,7 +118,7 @@ The generated `.palisade.yaml` contains sensible defaults. See the [Configuratio
 
 ## Your First Guarded Plan
 
-Run a Palisade-guarded Terraform plan:
+Run a Palisade-guarded plan:
 
 ```bash
 palisade plan --dir .
@@ -125,10 +126,17 @@ palisade plan --dir .
 
 Palisade performs these steps automatically:
 
-1. **Plan** - Runs `terraform plan` and captures JSON output
-2. **Analyze** - Computes a blast radius score (0-100) based on resource actions and weights
-3. **Evaluate** - Runs all active OPA/Rego policies against the plan
-4. **Decide** - Produces one of three decisions: `ALLOW`, `REVIEW`, or `BLOCK`
+1. **Plan** - Runs `terraform plan` or `kubectl apply --dry-run=server` and captures JSON output
+2. **Normalize** - Converts the tool output into a tool-agnostic plan shape
+3. **Analyze** - Computes a blast radius score (0-100) based on resource actions and weights
+4. **Evaluate** - Runs all active OPA/Rego policies against the plan
+5. **Decide** - Produces one of three decisions: `ALLOW`, `REVIEW`, or `BLOCK`
+
+For Kubernetes manifests, select the tool explicitly:
+
+```bash
+palisade plan --tool kubectl --dir ./k8s-manifests
+```
 
 ### Example Output
 
@@ -169,33 +177,36 @@ This generates a time-limited, plan-bound approval token and proceeds to apply.
 
 ### If the Plan Is Blocked
 
-When a policy returns `deny` (e.g., a public S3 bucket or wildcard IAM), the decision is `BLOCK`. You must fix the Terraform configuration and re-plan.
+When a policy returns `deny` (e.g., a public S3 bucket or wildcard IAM), the decision is `BLOCK`. You must fix the infrastructure configuration and re-plan.
 
 ---
 
 ## Setting Up Agent Integration
+
+The recommended local workflow is CLI plus PATH shim. Claude Code hooks and MCP are secondary surfaces that use the same core engine.
 
 ### Claude Code
 
 Generate the hook configuration:
 
 ```bash
-palisade setup claude-code
+palisade setup claude-code --install
 ```
 
-This outputs a JSON hook configuration for Claude Code's `PreToolUse` hooks. Add it to your `.claude/settings.json` to intercept Bash tool calls that run Terraform.
+This writes a Claude Code `PreToolUse` command hook into `.claude/settings.local.json` by default. Claude then runs `palisade hook claude-code` before Bash tool calls and Palisade can deny or rewrite destructive `terraform`, `tofu`, and `kubectl` commands before execution.
 
 ### OpenAI Codex CLI
 
 Generate the MCP server configuration:
 
 ```bash
-palisade setup codex
+palisade setup codex --install
+export PATH="$(pwd)/.palisade/bin:$PATH"
 ```
 
-This outputs MCP client configuration pointing to `palisade serve --mcp`. Add it to your Codex MCP configuration file.
+This registers Palisade via `codex mcp add palisade -- palisade serve --mcp` and installs local PATH shims. Launch Codex with `.palisade/bin` prepended to `PATH` so direct `terraform`, `tofu`, and `kubectl` shell calls are intercepted before execution.
 
-### MCP Server (Universal)
+### MCP Server (Secondary)
 
 Start the MCP server for any compatible AI agent:
 
@@ -203,11 +214,18 @@ Start the MCP server for any compatible AI agent:
 palisade serve --mcp
 ```
 
-The server exposes 6 tools via the Model Context Protocol. See [MCP Integration](mcp-integration.md) for full details.
+The server exposes 8 tools via the Model Context Protocol. See [MCP Integration](mcp-integration.md) for full details.
 
-### PATH Shim (Universal)
+### PATH Shim (Recommended)
 
-When `agents.universal.path_shim` is enabled (default: `true`), Palisade can install a PATH shim that intercepts raw `terraform` calls from any agent.
+Install the PATH shim with:
+
+```bash
+palisade shim install
+export PATH="$(pwd)/.palisade/bin:$PATH"
+```
+
+Once the shim directory is first in `PATH`, Palisade can intercept raw `terraform`, `tofu`, and `kubectl` calls before they reach the underlying binaries.
 
 ---
 
@@ -215,7 +233,7 @@ When `agents.universal.path_shim` is enabled (default: `true`), Palisade can ins
 
 ### Blast Radius Score
 
-The blast radius score (0-100) quantifies the potential impact of a Terraform plan:
+The blast radius score (0-100) quantifies the potential impact of an infrastructure plan:
 
 | Score Range | Risk Level | Default Behavior |
 |---|---|---|

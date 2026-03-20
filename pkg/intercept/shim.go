@@ -17,10 +17,12 @@ func InstallShims(binDir string) error {
 		palisadeBin = "palisade"
 	}
 
-	script := GenerateShimScript("terraform", palisadeBin)
-	shimPath := filepath.Join(binDir, "terraform")
-	if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
-		return fmt.Errorf("writing terraform shim: %w", err)
+	for _, tool := range []string{"terraform", "tofu", "kubectl"} {
+		script := GenerateShimScript(tool, palisadeBin)
+		shimPath := filepath.Join(binDir, tool)
+		if err := os.WriteFile(shimPath, []byte(script), 0o755); err != nil {
+			return fmt.Errorf("writing %s shim: %w", tool, err)
+		}
 	}
 
 	return nil
@@ -28,9 +30,11 @@ func InstallShims(binDir string) error {
 
 // UninstallShims removes wrapper scripts from binDir.
 func UninstallShims(binDir string) error {
-	shimPath := filepath.Join(binDir, "terraform")
-	if err := os.Remove(shimPath); err != nil && !os.IsNotExist(err) {
-		return fmt.Errorf("removing terraform shim: %w", err)
+	for _, tool := range []string{"terraform", "tofu", "kubectl"} {
+		shimPath := filepath.Join(binDir, tool)
+		if err := os.Remove(shimPath); err != nil && !os.IsNotExist(err) {
+			return fmt.Errorf("removing %s shim: %w", tool, err)
+		}
 	}
 	return nil
 }
@@ -61,7 +65,7 @@ find_real_binary() {
 REAL_BIN="$(find_real_binary)"
 
 case "${1:-}" in
-  apply|destroy|import)
+  apply|destroy|import|delete|replace|patch|scale|drain|cordon|taint)
     exec "$PALISADE_BIN" "$@"
     ;;
   plan)

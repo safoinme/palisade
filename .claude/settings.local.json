@@ -1,0 +1,13 @@
+{
+  "permissions": {
+    "allow": [
+      "Bash(wc:*)",
+      "Bash(go build:*)",
+      "Bash(go test:*)",
+      "Bash(go vet:*)",
+      "Bash(opa check:*)",
+      "Bash(opa test:*)",
+      "Bash(xargs sed:*)"
+    ]
+  }
+}

@@ -8,8 +8,8 @@ import (
 	"strconv"
 	"time"
 
-	"github.com/palisade-dev/palisade/pkg/audit"
-	"github.com/palisade-dev/palisade/pkg/models"
+	"github.com/safoinme/palisade/pkg/audit"
+	"github.com/safoinme/palisade/pkg/models"
 )
 
 // Executor orchestrates Terraform plan/apply with saved-plan enforcement and state snapshots.
@@ -30,7 +30,7 @@ func NewExecutor(terraformBin string, store *audit.Store, logger *audit.Logger) 
 
 // Plan runs terraform plan, saves the plan file and JSON output, and returns the operation.
 func (e *Executor) Plan(dir string, vars map[string]string, targets []string, varFiles []string) (*models.Operation, error) {
-	op := models.NewOperation(dir, "default")
+	op := models.NewOperation("terraform", dir, "default")
 
 	if err := op.TransitionTo(models.OperationStatusPlanning); err != nil {
 		return nil, fmt.Errorf("transition to planning: %w", err)

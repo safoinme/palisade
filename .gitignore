@@ -27,6 +27,7 @@ Thumbs.db
 
 # Palisade runtime data
 .palisade/
+.palisade/signing.key
 
 # Build
 dist/

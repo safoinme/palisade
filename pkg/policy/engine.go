@@ -13,8 +13,23 @@ import (
 	"github.com/open-policy-agent/opa/storage"
 	"github.com/open-policy-agent/opa/storage/inmem"
 
-	"github.com/palisade-dev/palisade/pkg/models"
+	"github.com/safoinme/palisade/pkg/models"
 )
+
+var ruleQueries = map[string][]string{
+	"deny": {
+		"data.palisade.deny",
+		"data.palisade.terraform.deny",
+	},
+	"approve": {
+		"data.palisade.approve",
+		"data.palisade.terraform.approve",
+	},
+	"warn": {
+		"data.palisade.warn",
+		"data.palisade.terraform.warn",
+	},
+}
 
 type policyModule struct {
 	name    string
@@ -119,17 +134,17 @@ func evaluatePolicy(ctx context.Context, p policyModule, input interface{}, stor
 		Result: models.PolicyResultPass,
 	}
 
-	denyMsgs, err := evalRuleSet(ctx, p.name+".rego", p.content, "data.palisade.terraform.deny", input, store)
+	denyMsgs, err := evalRuleSet(ctx, p.name+".rego", p.content, ruleQueries["deny"], input, store)
 	if err != nil {
 		return report, err
 	}
 
-	approveMsgs, err := evalRuleSet(ctx, p.name+".rego", p.content, "data.palisade.terraform.approve", input, store)
+	approveMsgs, err := evalRuleSet(ctx, p.name+".rego", p.content, ruleQueries["approve"], input, store)
 	if err != nil {
 		return report, err
 	}
 
-	warnMsgs, err := evalRuleSet(ctx, p.name+".rego", p.content, "data.palisade.terraform.warn", input, store)
+	warnMsgs, err := evalRuleSet(ctx, p.name+".rego", p.content, ruleQueries["warn"], input, store)
 	if err != nil {
 		return report, err
 	}
@@ -148,35 +163,41 @@ func evaluatePolicy(ctx context.Context, p policyModule, input interface{}, stor
 	return report, nil
 }
 
-func evalRuleSet(ctx context.Context, moduleName, moduleContent, query string, input interface{}, store storage.Store) ([]string, error) {
-	r := rego.New(
-		rego.Query(query),
-		rego.Module(moduleName, moduleContent),
-		rego.Input(input),
-		rego.Store(store),
-	)
+func evalRuleSet(ctx context.Context, moduleName, moduleContent string, queries []string, input interface{}, store storage.Store) ([]string, error) {
+	msgSet := make(map[string]struct{})
 
-	rs, err := r.Eval(ctx)
-	if err != nil {
-		return nil, err
-	}
+	for _, query := range queries {
+		r := rego.New(
+			rego.Query(query),
+			rego.Module(moduleName, moduleContent),
+			rego.Input(input),
+			rego.Store(store),
+		)
 
-	if len(rs) == 0 || len(rs[0].Expressions) == 0 {
-		return nil, nil
-	}
+		rs, err := r.Eval(ctx)
+		if err != nil {
+			return nil, err
+		}
 
-	val := rs[0].Expressions[0].Value
+		if len(rs) == 0 || len(rs[0].Expressions) == 0 {
+			continue
+		}
 
-	var msgs []string
-	switch v := val.(type) {
-	case []interface{}:
-		for _, item := range v {
-			if s, ok := item.(string); ok {
-				msgs = append(msgs, s)
+		val := rs[0].Expressions[0].Value
+		switch v := val.(type) {
+		case []interface{}:
+			for _, item := range v {
+				if s, ok := item.(string); ok {
+					msgSet[s] = struct{}{}
+				}
 			}
 		}
 	}
 
+	msgs := make([]string, 0, len(msgSet))
+	for msg := range msgSet {
+		msgs = append(msgs, msg)
+	}
 	sort.Strings(msgs)
 	return msgs, nil
 }

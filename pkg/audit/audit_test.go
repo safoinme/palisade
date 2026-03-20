@@ -8,13 +8,13 @@ import (
 	"testing"
 	"time"
 
-	"github.com/palisade-dev/palisade/pkg/models"
+	"github.com/safoinme/palisade/pkg/models"
 )
 
 var testSigningKey = []byte("test-signing-key-32bytes-long!!!")
 
 func testOperation() *models.Operation {
-	op := models.NewOperation("/tmp/terraform", "production")
+	op := models.NewOperation("terraform", "/tmp/terraform", "production")
 	op.PlanHash = "abc123def456"
 	op.BlastRadius = &models.BlastRadiusReport{
 		Score: 42.5,

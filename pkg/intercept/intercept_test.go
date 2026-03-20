@@ -6,11 +6,12 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/palisade-dev/palisade/internal/config"
+	"github.com/safoinme/palisade/internal/config"
 )
 
 // --- Command parsing tests ---
@@ -154,23 +155,179 @@ func TestInstallAndUninstallShims(t *testing.T) {
 	}
 }
 
-// --- Hook handler tests ---
+func TestGeneratedShimRoutesMutatingCommandsToPalisade(t *testing.T) {
+	t.Parallel()
 
-func newTestServer() *httptest.Server {
-	cfg := &config.Config{}
-	h := NewHookServer(cfg)
-	return httptest.NewServer(h.Handler())
+	testCases := []struct {
+		name           string
+		tool           string
+		args           []string
+		wantPalisade   bool
+		wantRealMarker string
+		wantPaliMarker string
+	}{
+		{
+			name:           "terraform apply",
+			tool:           "terraform",
+			args:           []string{"apply", "-auto-approve", "plan.tfplan"},
+			wantPalisade:   true,
+			wantPaliMarker: "apply -auto-approve plan.tfplan",
+		},
+		{
+			name:           "terraform plan passthrough",
+			tool:           "terraform",
+			args:           []string{"plan", "-out=tfplan"},
+			wantRealMarker: "terraform plan -out=tfplan",
+		},
+		{
+			name:           "terraform unsupported passthrough",
+			tool:           "terraform",
+			args:           []string{"fmt", "-check"},
+			wantRealMarker: "terraform fmt -check",
+		},
+		{
+			name:           "kubectl delete",
+			tool:           "kubectl",
+			args:           []string{"delete", "deployment", "demo"},
+			wantPalisade:   true,
+			wantPaliMarker: "delete deployment demo",
+		},
+		{
+			name:           "kubectl get passthrough",
+			tool:           "kubectl",
+			args:           []string{"get", "pods"},
+			wantRealMarker: "kubectl get pods",
+		},
+		{
+			name:           "kubectl unsupported passthrough",
+			tool:           "kubectl",
+			args:           []string{"version"},
+			wantRealMarker: "kubectl version",
+		},
+	}
+
+	for _, tc := range testCases {
+		tc := tc
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+
+			dir := t.TempDir()
+			shimDir := filepath.Join(dir, "shim")
+			realDir := filepath.Join(dir, "real")
+			palisadeLog := filepath.Join(dir, "palisade.log")
+			realLog := filepath.Join(dir, "real.log")
+			palisadeBin := writeExecutable(t, dir, "palisade", `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$*" >> "${PALISADE_LOG}"
+`)
+
+			writeExecutable(t, realDir, tc.tool, `#!/usr/bin/env bash
+set -euo pipefail
+printf '%s\n' "$0 $*" >> "${REAL_LOG}"
+`)
+
+			shimScript := GenerateShimScript(tc.tool, palisadeBin)
+			shimPath := writeExecutable(t, shimDir, tc.tool, shimScript)
+
+			envPath := strings.Join([]string{shimDir, realDir, os.Getenv("PATH")}, string(os.PathListSeparator))
+			cmd := exec.Command(shimPath, tc.args...)
+			cmd.Env = append(filteredEnv(os.Environ(), "PATH", "PALISADE_LOG", "REAL_LOG"),
+				"PATH="+envPath,
+				"PALISADE_LOG="+palisadeLog,
+				"REAL_LOG="+realLog,
+			)
+
+			out, err := cmd.CombinedOutput()
+			if err != nil {
+				t.Fatalf("running shim %s %v: %v\n%s", tc.tool, tc.args, err, string(out))
+			}
+
+			paliContents := readLogFile(t, palisadeLog)
+			realContents := readLogFile(t, realLog)
+
+			if tc.wantPalisade {
+				if !strings.Contains(paliContents, tc.wantPaliMarker) {
+					t.Fatalf("expected palisade log to contain %q, got %q", tc.wantPaliMarker, paliContents)
+				}
+				if realContents != "" {
+					t.Fatalf("expected real binary not to run, got %q", realContents)
+				}
+				return
+			}
+
+			if !strings.Contains(realContents, tc.wantRealMarker) {
+				t.Fatalf("expected real binary log to contain %q, got %q", tc.wantRealMarker, realContents)
+			}
+			if paliContents != "" {
+				t.Fatalf("expected palisade not to run, got %q", paliContents)
+			}
+		})
+	}
 }
 
-func postHook(t *testing.T, url string, tool, command string) hookResponse {
+func writeExecutable(t *testing.T, dir, name, contents string) string {
+	t.Helper()
+
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatalf("creating dir %q: %v", dir, err)
+	}
+
+	path := filepath.Join(dir, name)
+	if err := os.WriteFile(path, []byte(contents), 0o755); err != nil {
+		t.Fatalf("writing executable %q: %v", path, err)
+	}
+	return path
+}
+
+func readLogFile(t *testing.T, path string) string {
+	t.Helper()
+
+	data, err := os.ReadFile(path)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return ""
+		}
+		t.Fatalf("reading log file %q: %v", path, err)
+	}
+	return string(data)
+}
+
+func filteredEnv(env []string, keys ...string) []string {
+	skip := make(map[string]bool, len(keys))
+	for _, key := range keys {
+		skip[key+"="] = true
+	}
+
+	filtered := make([]string, 0, len(env))
+	for _, entry := range env {
+		keep := true
+		for prefix := range skip {
+			if strings.HasPrefix(entry, prefix) {
+				keep = false
+				break
+			}
+		}
+		if keep {
+			filtered = append(filtered, entry)
+		}
+	}
+	return filtered
+}
+
+// --- Hook handler tests ---
+
+func newTestServer() *HookServer {
+	cfg := &config.Config{}
+	return NewHookServer(cfg)
+}
+
+func postHook(t *testing.T, srv *HookServer, tool, command string) hookResponse {
 	t.Helper()
 	input, _ := json.Marshal(bashInput{Command: command})
 	body, _ := json.Marshal(hookRequest{Tool: tool, Input: input})
-	resp, err := http.Post(url+"/hooks/claude-code", "application/json", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("POST failed: %v", err)
-	}
-	defer resp.Body.Close()
+	req := httptest.NewRequest(http.MethodPost, "/hooks/claude-code", bytes.NewReader(body))
+	resp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
 	var hr hookResponse
 	if err := json.NewDecoder(resp.Body).Decode(&hr); err != nil {
 		t.Fatalf("decode response: %v", err)
@@ -180,8 +337,7 @@ func postHook(t *testing.T, url string, tool, command string) hookResponse {
 
 func TestHook_TerraformApply_Denied(t *testing.T) {
 	srv := newTestServer()
-	defer srv.Close()
-	hr := postHook(t, srv.URL, "Bash", "terraform apply")
+	hr := postHook(t, srv, "Bash", "terraform apply")
 	if hr.PermissionDecision != "deny" {
 		t.Fatalf("expected deny, got %s", hr.PermissionDecision)
 	}
@@ -192,8 +348,7 @@ func TestHook_TerraformApply_Denied(t *testing.T) {
 
 func TestHook_TerraformDestroy_Denied(t *testing.T) {
 	srv := newTestServer()
-	defer srv.Close()
-	hr := postHook(t, srv.URL, "Bash", "terraform destroy --auto-approve")
+	hr := postHook(t, srv, "Bash", "terraform destroy --auto-approve")
 	if hr.PermissionDecision != "deny" {
 		t.Fatalf("expected deny, got %s", hr.PermissionDecision)
 	}
@@ -201,8 +356,7 @@ func TestHook_TerraformDestroy_Denied(t *testing.T) {
 
 func TestHook_TerraformImport_Denied(t *testing.T) {
 	srv := newTestServer()
-	defer srv.Close()
-	hr := postHook(t, srv.URL, "Bash", "terraform import aws_instance.foo i-123")
+	hr := postHook(t, srv, "Bash", "terraform import aws_instance.foo i-123")
 	if hr.PermissionDecision != "deny" {
 		t.Fatalf("expected deny, got %s", hr.PermissionDecision)
 	}
@@ -210,8 +364,7 @@ func TestHook_TerraformImport_Denied(t *testing.T) {
 
 func TestHook_TerraformPlan_Rewritten(t *testing.T) {
 	srv := newTestServer()
-	defer srv.Close()
-	hr := postHook(t, srv.URL, "Bash", "terraform plan")
+	hr := postHook(t, srv, "Bash", "terraform plan")
 	if hr.PermissionDecision != "allow" {
 		t.Fatalf("expected allow, got %s", hr.PermissionDecision)
 	}
@@ -230,8 +383,7 @@ func TestHook_TerraformPlan_Rewritten(t *testing.T) {
 
 func TestHook_PalisadeCommand_Allowed(t *testing.T) {
 	srv := newTestServer()
-	defer srv.Close()
-	hr := postHook(t, srv.URL, "Bash", "palisade plan --dir .")
+	hr := postHook(t, srv, "Bash", "palisade plan --dir .")
 	if hr.PermissionDecision != "allow" {
 		t.Fatalf("expected allow, got %s", hr.PermissionDecision)
 	}
@@ -239,8 +391,7 @@ func TestHook_PalisadeCommand_Allowed(t *testing.T) {
 
 func TestHook_OtherCommand_Allowed(t *testing.T) {
 	srv := newTestServer()
-	defer srv.Close()
-	hr := postHook(t, srv.URL, "Bash", "ls -la")
+	hr := postHook(t, srv, "Bash", "ls -la")
 	if hr.PermissionDecision != "allow" {
 		t.Fatalf("expected allow, got %s", hr.PermissionDecision)
 	}
@@ -248,14 +399,11 @@ func TestHook_OtherCommand_Allowed(t *testing.T) {
 
 func TestHook_NonBashTool_Allowed(t *testing.T) {
 	srv := newTestServer()
-	defer srv.Close()
 
 	body, _ := json.Marshal(hookRequest{Tool: "Read", Input: json.RawMessage(`{"path":"/tmp/foo"}`)})
-	resp, err := http.Post(srv.URL+"/hooks/claude-code", "application/json", bytes.NewReader(body))
-	if err != nil {
-		t.Fatalf("POST failed: %v", err)
-	}
-	defer resp.Body.Close()
+	req := httptest.NewRequest(http.MethodPost, "/hooks/claude-code", bytes.NewReader(body))
+	resp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
 	var hr hookResponse
 	json.NewDecoder(resp.Body).Decode(&hr)
 	if hr.PermissionDecision != "allow" {
@@ -263,27 +411,46 @@ func TestHook_NonBashTool_Allowed(t *testing.T) {
 	}
 }
 
+func TestHook_ClaudeHTTPPayload_Denied(t *testing.T) {
+	srv := newTestServer()
+
+	req := httptest.NewRequest(http.MethodPost, "/hooks/claude-code", strings.NewReader(`{"tool_name":"Bash","tool_input":{"command":"kubectl delete deployment demo"}}`))
+	resp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
+
+	if resp.Code != http.StatusOK {
+		t.Fatalf("expected 200, got %d", resp.Code)
+	}
+
+	var payload map[string]interface{}
+	if err := json.NewDecoder(resp.Body).Decode(&payload); err != nil {
+		t.Fatalf("decode response: %v", err)
+	}
+
+	hookOutput, ok := payload["hookSpecificOutput"].(map[string]interface{})
+	if !ok {
+		t.Fatalf("missing hookSpecificOutput: %#v", payload)
+	}
+	if hookOutput["permissionDecision"] != "deny" {
+		t.Fatalf("permissionDecision = %v, want deny", hookOutput["permissionDecision"])
+	}
+}
+
 func TestHook_InvalidJSON(t *testing.T) {
 	srv := newTestServer()
-	defer srv.Close()
-	resp, err := http.Post(srv.URL+"/hooks/claude-code", "application/json", strings.NewReader("{invalid"))
-	if err != nil {
-		t.Fatalf("POST failed: %v", err)
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest {
-		t.Fatalf("expected 400, got %d", resp.StatusCode)
+	req := httptest.NewRequest(http.MethodPost, "/hooks/claude-code", strings.NewReader("{invalid"))
+	resp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
+	if resp.Code != http.StatusBadRequest {
+		t.Fatalf("expected 400, got %d", resp.Code)
 	}
 }
 
 func TestHealth(t *testing.T) {
 	srv := newTestServer()
-	defer srv.Close()
-	resp, err := http.Get(srv.URL + "/health")
-	if err != nil {
-		t.Fatalf("GET /health failed: %v", err)
-	}
-	defer resp.Body.Close()
+	req := httptest.NewRequest(http.MethodGet, "/health", nil)
+	resp := httptest.NewRecorder()
+	srv.Handler().ServeHTTP(resp, req)
 	var hr healthResponse
 	if err := json.NewDecoder(resp.Body).Decode(&hr); err != nil {
 		t.Fatalf("decode health response: %v", err)
